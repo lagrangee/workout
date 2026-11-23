@@ -55,7 +55,7 @@ missing required source data remains a normal `partial`/`error` source status.
 ## Projection shape
 
 `field_catalog_version` is `2` for the normalized JSON envelope. The
-human-readable Obsidian activity note carries `projection_version: 2` and
+human-readable Obsidian activity note carries `projection_version: 3` and
 renders each COROS lap group as its own Markdown table. The canonical JSON
 sidecar remains the complete sanitized provider/normalized record; Markdown is
 only its local readable projection.

@@ -437,8 +437,19 @@ export function recordsOverviewModel(state, from, to, now = new Date()) {
   };
 }
 
-/** @param {any} hub */
-export function dailyHubNote(hub) {
+/** @param {unknown} seconds */
+function dailyDuration(seconds) {
+  const value = numberOrNull(seconds);
+  if (value === null) return "—";
+  const rounded = Math.round(value);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const rest = String(rounded % 60).padStart(2, "0");
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
+}
+
+/** @param {any} hub @param {{ sessions?: any[], activities?: any[] }} [context] */
+export function dailyHubNote(hub, context = {}) {
   const workoutLinks = /** @type {any[]} */ (hub.links.workout_sessions);
   const aerobicLinks = /** @type {any[]} */ (hub.links.coros_activities);
   const workoutKeys = /** @type {any[]} */ (hub.machine_refs.workout_session_keys);
@@ -447,6 +458,26 @@ export function dailyHubNote(hub) {
   const routeLinks = /** @type {any[]} */ (hub.links.routes ?? []);
   const distance = hub.summary.coros.distance_km;
   const duration = hub.summary.coros.duration_sec;
+  const sessions = new Map((context.sessions ?? []).map((session) => {
+    const record = normalizeWorkoutSessionRecord(session, { timezone: hub.timezone, dataAsOf: hub.data_as_of.workout, sourceStatus: hub.source_status.workout });
+    return /** @type {[string, any]} */ ([record.session_key, record]);
+  }).filter(([, record]) => record.local_date === hub.local_date));
+  const activities = new Map((context.activities ?? []).map(safeAerobicActivity).filter((activity) => activity.local_date === hub.local_date).map((activity) => [activity.activity_ref, activity]));
+  const workoutRows = workoutLinks.map((link, index) => {
+    const record = sessions.get(workoutKeys[index]);
+    if (!record) return `- Workout Session：${link}`;
+    const props = record.properties;
+    const status = /** @type {Record<string,string>} */ ({ completed: "已完成", partial: "部分完成", skipped: "已跳过", abandoned: "已放弃", in_progress: "进行中", planned: "计划中" })[props.status] ?? props.status;
+    return `- Workout Session：${link} · ${markdownCell(record.title)} · ${status} · 完成率 ${props.completion_fraction == null ? "—" : `${Math.round(props.completion_fraction * 100)}%`} · 记录时长 ${dailyDuration(props.training_duration_sec)}`;
+  });
+  const aerobicRows = aerobicLinks.map((link, index) => {
+    const activity = activities.get(activityRefs[index]);
+    if (!activity) return `- COROS Activity：${link}`;
+    const summary = activity.summary;
+    const sport = /** @type {Record<number,string>} */ ({ 100: "户外跑步", 101: "室内跑步", 102: "越野跑", 104: "徒步", 200: "骑行" })[activity.sport_type] ?? activity.sport_name;
+    const heartRate = summary.average_heart_rate_bpm == null ? "" : ` · 平均心率 ${summary.average_heart_rate_bpm} bpm`;
+    return `- COROS Activity：${link} · ${sport} · ${summary.distance_km == null ? "距离未记录" : `${summary.distance_km} km`} · ${dailyDuration(summary.duration_sec)}${heartRate}`;
+  });
   return [
     "---",
     `kind: ${DAILY_HUB_KIND}`,
@@ -475,11 +506,11 @@ export function dailyHubNote(hub) {
     listYaml(routeLinks),
     "---",
     "",
-    "## 无氧训练",
-    workoutLinks.length ? workoutLinks.map((link, index) => `- Workout Session：${workoutKeys[index]}`).join("\n") : "- 暂无 Workout Session 归档。",
+    "## Workout 训练",
+    workoutLinks.length ? workoutRows.join("\n") : "- 暂无 Workout Session 归档。",
     "",
-    "## 有氧训练",
-    aerobicLinks.length ? aerobicLinks.map((link, index) => `- COROS Activity：${activityRefs[index]}`).join("\n") : "- 暂无 COROS aerobic activity。",
+    "## COROS 有氧训练",
+    aerobicLinks.length ? aerobicRows.join("\n") : "- 暂无 COROS aerobic activity。",
     "",
     "## 路线",
     routeLinks.length ? routeLinks.map((link, index) => `- Route：${routeKeys[index] ?? link}`).join("\n") : "- 暂无已确认路线。",

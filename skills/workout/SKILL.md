@@ -58,6 +58,13 @@ A1. **Load local historical context first.** For historical analysis and manual
    when its archive `schema_version`, Athlete-local date, source status, and
    `data_as_of` are present. A local value is context, not authority.
 
+For running analysis, read the activity Markdown and its JSON `fit_running_summary`
+first. The local projection contains COROS total/lap tables and a cached FIT
+total/lap summary with explicit units. Indoor-run notes state whether standard
+FIT grade fields are present; missing grade is unknown, never zero or a
+treadmill setting inferred from elevation gain. Reopen FIT only for evidence
+not covered by the cache or an explicit refresh.
+
 A2. **Refresh selectively.** Query live Workout when the request concerns the
    Current Plan, today's or an unarchived Session, a plan write, a missing or
    partial local Workout record, or an explicit refresh. Query live COROS when
@@ -151,7 +158,8 @@ Session. The Session note contains the bounded plan snapshot, completion
 items/results, training intervals, exercise feedback, and training version
 when the source returns them; the sidecar is the private structured detail
 copy and is never part of the cloud projection. Write one
-`data/coros/YYYY-MM-DD-<activity_ref>.json` plus one
+`data/coros/YYYY-MM-DD-<activity_ref>.md` readable activity note, its
+`data/coros/YYYY-MM-DD-<activity_ref>.json` detail sidecar, plus one
    `data/coros/YYYY-MM-DD-<activity_ref>.fit` per in-scope activity below the
    configured archive root. The receipt at
    `.sync/training-archive/YYYY-MM-DD.json` records the four phases
@@ -192,7 +200,15 @@ runtime code, not Skill prose or a second `parser.mjs` entry point. The runtime
 uses the existing COROS normalizer plus the versioned
 [`coros-field-catalog-v2.md`](../../docs/contracts/coros-field-catalog-v2.md).
 The sanitized activity JSON uses `field_catalog_version: 2`; the Obsidian
-activity note uses `projection_version: 2`.
+activity note uses `projection_version: 3`.
+
+For running sport types `100`, `101`, and `102`, use the existing sync runtime
+to cache standard FIT total/lap/grade fields as `fit_running_summary` in the
+activity JSON and render the cache alongside the separate COROS total/lap
+tables. Read back the Markdown and JSON after local sync. A successfully
+decoded running FIT must have its cached summary; an indoor-run note must
+state the available grade or its absence. The runtime owns extraction and
+units; no per-run ad hoc FIT parser or separate publication step is needed.
 
 For COROS lap data, keep each provider lap group separate and render it as
 its own Markdown table. Use only catalog-confirmed normalized fields in the
@@ -204,8 +220,8 @@ readable local projection.
 
 After the FIT sidecar is available, `src/fit-decoder.js` uses the pinned MIT
 `fit-file-parser` package and exposes only a narrow normalized contract:
-integrity, record/GPS counts, timestamps, cumulative distance, and normalized
-points.
+integrity, record/GPS counts, timestamps, cumulative distance, normalized
+points, and a bounded local running summary of standard FIT total/lap/grade fields.
 Developer-field values remain local decoder evidence and never enter the cloud
 projection. The route matcher consumes the adapter's normalized points, not a
 vendor message object. A unique `matched` result writes its `route_key` and

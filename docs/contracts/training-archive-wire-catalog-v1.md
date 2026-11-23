@@ -170,14 +170,22 @@ date. A missing source keeps its status and freshness as `none`, `partial`, or
 The body has stable headings:
 
 ```text
-## 无氧训练
-## 有氧训练
+## Workout 训练
+## COROS 有氧训练
 ## 当日汇总
 ## 限制与待补
 ```
 
 Daily analysis is not a required section. Weekly analysis is stored in a
 separate `weekly/YYYY-Www.md` file.
+
+Daily body entries contain clickable wikilinks to each `workout/sessions/`
+and `data/coros/` Markdown record, rather than displaying only machine IDs.
+The local renderer receives a separate display context for brief summaries:
+Workout title/status/completion/duration and COROS sport/distance/duration/
+average heart rate. Missing values stay unknown. These summaries are
+source-separated navigation; the daily API context and source records remain
+unchanged, and matching local dates do not establish event identity.
 
 The daily Hub is only the date-scoped navigation/context record; one Workout
 Session is the user-readable projection of one Workout-authoritative event.
@@ -396,7 +404,7 @@ from a similarly named field.
 
 ## COROS activity Markdown projection
 
-The Obsidian activity note carries `projection_version: 2`. Each lap group is
+The Obsidian activity note carries `projection_version: 3`. Each lap group is
 rendered as its own Markdown table so 1 km, 5 km, 10 km, interval, and total
 groups are not mixed. The trail-run table uses the COROS app labels `距离`,
 `时间`, `累计时间`, `上升`, `下降`, `平均心率`, `最大心率`, `步频`, `步幅`,
@@ -404,6 +412,30 @@ groups are not mixed. The trail-run table uses the COROS app labels `距离`,
 in the JSON sidecar until their catalog entry is confirmed. Markdown is a
 readable projection; the sanitized JSON sidecar remains the complete local
 provider record.
+
+### Cached running summary (projection v3)
+
+For outdoor, indoor, and trail runs (100/101/102), the existing FIT decode also
+writes a private `fit_running_summary` to the activity JSON and renders it in
+Markdown. It has `schema_version: 1`, `source: "fit_standard_fields"`, a `total`
+metric map, at most 1000 ordered `laps`, and nullable `record_grade` containing
+sample count and minimum/maximum percent. Metric keys are `distance_m`,
+`duration_sec`, `total_duration_sec`, `elevation_gain_m`, `elevation_loss_m`,
+`average_heart_rate_bpm`, `max_heart_rate_bpm`, `average_power_w`,
+`average_grade_percent`, `average_speed_kmh`, and `average_pace_sec_per_km`.
+Speed is converted from standard FIT metres/second; pace is its reciprocal for
+positive speed. Missing values stay null. Zero and negative grades are valid.
+The lap index is the FIT order; it does not join or replace a COROS lap group.
+COROS totals and FIT totals remain separately attributed, including differences
+in elapsed/timer time, rounding, or distance.
+
+Native `grade` and `avg_grade` use percent. Developer fields are not promoted.
+Indoor notes explicitly show unavailable/absent grade; elevation gain is not a
+substitute for a recorded incline or a verified treadmill setting. The cache
+contains no GPS, raw samples, or developer fields and is excluded from the
+cloud projection. Historical analysis reads Markdown/JSON first; FIT remains
+fallback evidence. A refreshed decode replaces the cache, including on failure,
+so an older FIT summary cannot masquerade as the new artifact's summary.
 
 ## FIT trajectory evidence
 

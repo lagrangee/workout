@@ -92,6 +92,12 @@ test("ticket 03 daily Hub keeps same-date strength and aerobic records as separa
   assert.equal(hub.summary.coros.activity_count, 1);
   assert.equal(Object.hasOwn(hub.summary.workout, "activity_ref"), false);
   assert.equal(Object.hasOwn(hub.summary.coros, "session_key"), false);
+  const body = dailyHubNote(hub, { sessions: [session()], activities: [activity()] }).split("\n---\n")[1];
+  assert.match(body, /Workout Session：\[\[workout\/sessions\/2026-08-15--sess-2026-08-15\]\] · 下肢力量 · 已完成 · 完成率 100% · 记录时长 1:00:00/);
+  assert.match(body, /COROS Activity：\[\[data\/coros\/2026-08-15-coros-2026-08-15\]\] · 户外跑步 · 8.5 km · 1:00:00 · 平均心率 145 bpm/);
+  assert.doesNotMatch(body, /sess-other-date/);
+  assert.match(body, /## Workout 训练/);
+  assert.match(body, /## COROS 有氧训练/);
 });
 
 test("ticket 03 renders Obsidian-native scalar/link Properties and full Workout detail", () => {
@@ -222,7 +228,7 @@ test("ticket 03 local sync writes idempotent daily Hub, Workout Session records,
     assert.match(workoutNote, /source_status: "complete"/);
     assert.match(table, /TABLE/);
     assert.match(table, /FROM "workout\/sessions"/);
-    assert.equal((daily.match(/\[\[workout\/sessions\/2026-08-15--sess-2026-08-15\]\]/g) || []).length, 1);
+    assert.equal((daily.split("\n---\n")[1].match(/\[\[workout\/sessions\/2026-08-15--sess-2026-08-15\]\]/g) || []).length, 1);
   } finally {
     await rm(archiveDir, { recursive: true, force: true });
   }

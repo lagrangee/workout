@@ -9,6 +9,7 @@ import { normalizeCorosActivity, publishAerobicProjection } from "../src/trainin
 import { syncAerobicProjection } from "../src/training-archive-projection.js";
 import { syncTrainingArchive } from "../src/training-archive-sync.js";
 import { emptyAthlete } from "../src/store.js";
+import { syntheticFitBytes } from "./helpers/synthetic-fit.js";
 
 const firstNow = new Date("2026-08-17T08:00:00.000Z");
 
@@ -90,7 +91,7 @@ test("ticket 02 keeps a local success and retries only the missing cloud publica
     assert.equal(second.records_published.activities, 1);
 
     const daily = await readFile(join(archiveDir, "daily/2026-08-16.md"), "utf8");
-    assert.equal((daily.match(/\[\[data\/coros\/2026-08-16-coros-reliable-1\]\]/g) || []).length, 1);
+    assert.equal((daily.split("\n---\n")[1].match(/\[\[data\/coros\/2026-08-16-coros-reliable-1\]\]/g) || []).length, 1);
     const syncDir = await readdir(join(archiveDir, ".sync", "training-archive"));
     assert.deepEqual(syncDir, ["2026-08-16.json"]);
   } finally {
@@ -327,7 +328,7 @@ test("ticket 02 retries only a missing FIT artifact without rereading sources", 
       workoutSource: { read: async () => { throw new Error("workout source must not be reread"); } },
       corosSource: {
         read: async () => { sourceReads += 1; throw new Error("COROS source must not be reread"); },
-        readFit: async () => { fitReads += 1; return new Uint8Array([1, 2, 3]); },
+        readFit: async () => { fitReads += 1; return syntheticFitBytes(); },
       },
       publish: async () => { throw new Error("cloud publication was already complete"); },
       now: new Date("2026-08-17T09:00:00.000Z"),
@@ -339,7 +340,10 @@ test("ticket 02 retries only a missing FIT artifact without rereading sources", 
     assert.equal(second.records_written.activities, 0);
     assert.equal(second.local_archive.reused, true);
     assert.equal(JSON.parse(await readFile(join(archiveDir, "data/coros/2026-08-16-coros-reliable-1.json"), "utf8")).fit_file.status, "complete");
-    assert.deepEqual([...await readFile(join(archiveDir, "data/coros/2026-08-16-coros-reliable-1.fit"))], [1, 2, 3]);
+    assert.deepEqual([...await readFile(join(archiveDir, "data/coros/2026-08-16-coros-reliable-1.fit"))], [...syntheticFitBytes()]);
+    const record = JSON.parse(await readFile(join(archiveDir, "data/coros/2026-08-16-coros-reliable-1.json"), "utf8"));
+    assert.equal(record.fit_running_summary.total.distance_m, 1200);
+    assert.equal(record.fit_file.decode_status, "complete");
   } finally {
     await rm(archiveDir, { recursive: true, force: true });
   }

@@ -137,7 +137,10 @@ test("Workout Agent Skill routes local archive context without changing source a
   assert.match(skill, /training-archive-wire-catalog-v1\.md/);
   assert.match(skill, /training-plan-local-v1\.md/);
   assert.match(skill, /coros-field-catalog-v2\.md/);
-  assert.match(skill, /projection_version: 2/);
+  assert.match(skill, /projection_version: 3/);
+  assert.match(skill, /fit_running_summary/);
+  assert.match(skill, /Read back the Markdown and JSON after local sync/);
+  assert.match(skill, /indoor-run note must\s+state the available grade or its absence/);
   assert.match(skill, /each provider lap group separate.*Markdown table/is);
   assert.match(skill, /unknown additive fields.*sanitized JSON/is);
   assert.match(skill, /not Skill prose or a second `parser\.mjs`/i);

@@ -43,7 +43,7 @@ const PRIVACY_OMISSIONS = Object.freeze([
 /** @typedef {{ archiveDir?: string, timezone?: string, targetDate?: string, now?: Date|string|number, workoutSource?: SourceAdapter, corosSource?: SourceAdapter, publish?: ProjectionPublisher, applicationOrigin?: string, fetchImpl?: typeof fetch, credentials?: RequestCredentials, maxPublicationAttempts?: number, cloudTimeoutMs?: number, syncMode?: "refresh"|"resume", forceRefresh?: boolean, snapshotId?: string, retryCloudOnly?: boolean }} SyncOptions */
 /** @typedef {{ [name: string]: { status: PhaseStatus, [key: string]: any } }} SyncPhases */
 /** @typedef {{ target_date: string, publication_key: string, cloud_publication: CloudPublication, local_archive: ArchiveRecord, errors: SafeError[], pending_artifacts?: ArchiveRecord[], pending_projection?: CloudProjection|null, local_projection?: { activities: NormalizedActivity[] }, source_status?: { workout: SourceStatus, coros: SourceStatus }, phases?: SyncPhases, status: SourceStatus|string, [key: string]: any }} SyncReceipt */
-/** @typedef {{ status: "skipped", points: never[], error: null } | { status: "complete", points: Array<{lat:number,lon:number,distance_m:number|null,timestamp:string|null}>, diagnostics: ArchiveRecord, error: null } | { status: "error", points: never[], error: SafeError }} FitRouteResult */
+/** @typedef {{ status: "skipped", points: never[], error: null } | { status: "complete", points: Array<{lat:number,lon:number,distance_m:number|null,timestamp:string|null}>, running_summary: ArchiveRecord|null, diagnostics: ArchiveRecord, error: null } | { status: "error", points: never[], error: SafeError }} FitRouteResult */
 
 /**
  * Run the two-stage Training Archive sync. Source adapters and the safe cloud
@@ -362,6 +362,9 @@ function prepareCorosActivities(coros, targetDate, timezone, now, routeRegistry,
         route_match_status: routeMatch.status,
         source_status: activityStatus,
         fit_file: fitFile,
+        // A new decode replaces the cache; a failed decode cannot retain a
+        // summary from an older FIT artifact on refresh.
+        fit_running_summary: fitResult.status === "complete" ? fitResult.running_summary : null,
       }, {
         timezone,
         targetDate,
@@ -391,7 +394,7 @@ function decodeFitForRoute(bytes, activityRef) {
   if (!bytes || bytes.byteLength === 0) return { status: "skipped", points: [], error: null };
   try {
     const decoded = decodeFitActivity(bytes);
-    return { status: "complete", points: decoded.points, diagnostics: decoded.diagnostics, error: null };
+    return { status: "complete", points: decoded.points, running_summary: decoded.running_summary, diagnostics: decoded.diagnostics, error: null };
   } catch (error) {
     return {
       status: "error",
@@ -706,7 +709,9 @@ function shouldRetryMissingArtifacts(priorReceipt, options) {
 /** @param {{ options: SyncOptions, priorReceipt: SyncReceipt, targetDate: string, timezone: string, now: Date, publish: ProjectionPublisher }} input @returns {Promise<SyncReceipt>} */
 async function retryMissingArtifacts({ options, priorReceipt, targetDate, timezone, now, publish }) {
   const pending = (priorReceipt.pending_artifacts ?? []).filter((artifact) => artifact?.kind === "fit" && safeReference(artifact.activity_ref));
-  const localActivities = Array.isArray(priorReceipt.local_projection?.activities) ? priorReceipt.local_projection.activities.map(safeAerobicActivity) : [];
+  const localActivities = Array.isArray(priorReceipt.local_projection?.activities) ? priorReceipt.local_projection.activities : [];
+  /** @type {Map<string, ActivityRecord>} */
+  const retriedRecords = new Map();
   const resolvedRefs = new Set();
   const retryErrors = [];
   let fitBytes = 0;
@@ -717,7 +722,8 @@ async function retryMissingArtifacts({ options, priorReceipt, targetDate, timezo
       const result = await (/** @type {NonNullable<SourceAdapter["readFit"]>} */ (options.corosSource?.readFit))(/** @type {string} */ (activityRef), { targetDate, timezone, now, relative_path: artifact.relative_path });
       const bytes = extractRetryFitBytes(result);
       if (!bytes || bytes.byteLength === 0) throw Object.assign(new Error("FIT artifact was not returned"), { code: "fit_retry_empty" });
-      await writeRetriedFitArtifact(/** @type {string} */ (options.archiveDir), targetDate, /** @type {string} */ (activityRef), bytes);
+      const record = await writeRetriedFitArtifact(/** @type {string} */ (options.archiveDir), targetDate, /** @type {string} */ (activityRef), bytes);
+      retriedRecords.set(/** @type {string} */ (activityRef), record);
       resolvedRefs.add(activityRef);
       fitBytes += bytes.byteLength;
     } catch (error) {
@@ -725,7 +731,7 @@ async function retryMissingArtifacts({ options, priorReceipt, targetDate, timezo
     }
   }
 
-  const updatedActivities = localActivities.map((activity) => resolvedRefs.has(activity.activity_ref) ? { ...activity, fit_status: "complete" } : activity);
+  const updatedActivities = localActivities.map((activity) => retriedRecords.get(activity.activity_ref) ?? activity);
   const remainingArtifacts = pending.filter((artifact) => !resolvedRefs.has(artifact.activity_ref));
   let projection = safePendingProjection(priorReceipt.pending_projection);
   if (projection) projection = { ...projection, activities: updatedActivities.map(safeAerobicActivity) };
@@ -786,6 +792,7 @@ function extractRetryFitBytes(result) {
 
 /** @param {string} archiveDir @param {string} targetDate @param {string} activityRef @param {Uint8Array} bytes */
 async function writeRetriedFitArtifact(archiveDir, targetDate, activityRef, bytes) {
+  const decoded = decodeFitActivity(bytes);
   const stem = `${targetDate}-${fileComponent(activityRef)}`;
   const relativeFitPath = `data/coros/${stem}.fit`;
   const fitPath = join(archiveDir, relativeFitPath);
@@ -794,7 +801,8 @@ async function writeRetriedFitArtifact(archiveDir, targetDate, activityRef, byte
 
   const jsonPath = join(archiveDir, "data", "coros", `${stem}.json`);
   const record = JSON.parse(await readFile(jsonPath, "utf8"));
-  record.fit_file = { ...(record.fit_file ?? {}), relative_path: relativeFitPath, status: "complete", mime_type: "application/octet-stream", bytes: bytes.byteLength };
+  record.fit_file = { ...(record.fit_file ?? {}), relative_path: relativeFitPath, status: "complete", decode_status: "complete", mime_type: "application/octet-stream", bytes: bytes.byteLength };
+  if ([100, 101, 102].includes(record.sport_type)) record.fit_running_summary = decoded.running_summary;
   await writeAtomicFile(jsonPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
 
   const notePath = join(archiveDir, "data", "coros", `${stem}.md`);
@@ -803,6 +811,7 @@ async function writeRetriedFitArtifact(archiveDir, targetDate, activityRef, byte
   } catch {
     // The JSON sidecar is the required record; an absent note is not a reason to duplicate source reads.
   }
+  return record;
 }
 
 /** @param {SyncReceipt|null} priorReceipt @param {SyncOptions} options */
@@ -1128,7 +1137,7 @@ export function corosActivityNote(activity) {
     "kind: coros-activity",
     "schema_version: 1",
     `field_catalog_version: ${activity.field_catalog_version ?? 2}`,
-    "projection_version: 2",
+    "projection_version: 3",
     "source: coros",
     `source_ref: ${yamlValue(activity.source_ref)}`,
     `activity_ref: ${yamlValue(activity.activity_ref)}`,
@@ -1150,7 +1159,7 @@ export function corosActivityNote(activity) {
     "",
     "## 摘要",
     `- 距离：${summary.distance_km ?? "—"} km`,
-    `- 用时：${summary.duration_sec ?? "—"} 秒`,
+    `- 用时：${formatElapsed(summary.duration_sec)}`,
     `- 平均心率：${summary.average_heart_rate_bpm ?? "—"} bpm`,
     `- 消耗：${summary.calories_kcal ?? "—"} kcal`,
     "",
@@ -1181,6 +1190,16 @@ const ACTIVITY_METRIC_LABELS = Object.freeze({
   average_speed_kmh: "平均速度",
   max_speed_kmh: "最大速度",
   cadence: "步频/踏频",
+  running: "跑步",
+  moving_average_pace_sec_per_km: "移动平均配速",
+  adjusted_pace_sec_per_km: "等效配速",
+  best_kilometer_pace_sec_per_km: "最快公里配速",
+  average_cadence_spm: "平均步频",
+  average_stride_length_m: "平均步幅",
+  average_power_w: "平均功率",
+  elevation_gain_m: "累计爬升",
+  elevation_loss_m: "累计下降",
+  average_grade_percent: "平均坡度",
 });
 
 /** @param {string} key @returns {string} */
@@ -1204,7 +1223,7 @@ function renderActivityMetricMap(value, prefix = "") {
     if (child && typeof child === "object" && !Array.isArray(child)) {
       lines.push(...renderActivityMetricMap(child, label));
     } else {
-      const formatted = activityMetricValue(child);
+      const formatted = formatActivityMetric(key, child);
       if (formatted !== null) lines.push(`- ${label}：${formatted}`);
     }
   }
@@ -1252,6 +1271,50 @@ function formatLapQuantity(value, unit) {
   return `${formatted} ${unit}`;
 }
 
+/** @param {string} key @param {unknown} value @returns {string|null} */
+function formatActivityMetric(key, value) {
+  if (value === null || value === undefined) return null;
+  if (key.endsWith("_sec_per_km")) return formatPace(value);
+  if (key.endsWith("_sec")) return formatElapsed(value);
+  const unit = key.endsWith("_bpm") ? "bpm" : key.endsWith("_spm") ? "spm"
+    : key.endsWith("_kmh") ? "km/h" : key.endsWith("_percent") ? "%"
+      : key.endsWith("_m") ? "m" : key.endsWith("_w") ? "W" : null;
+  return unit ? formatLapQuantity(value, unit) : activityMetricValue(value);
+}
+
+/** @param {NormalizedActivity} activity @returns {string[]} */
+function renderFitRunningSummary(activity) {
+  if (![100, 101, 102].includes(activity.sport_type)) return [];
+  const cache = activity.fit_running_summary;
+  const lines = [];
+  if (cache) {
+    lines.push("## FIT 跑步摘要", "- 来源：同步时解码的 FIT 标准字段；与 COROS 分段分别保留。", "### FIT 总计");
+    const total = cache.total ?? {};
+    lines.push(...renderLapGroupTable({ laps: [{ lap_index: "Total", normalized_metrics: total }] }));
+    for (const key of ["total_duration_sec", "average_speed_kmh", "average_grade_percent"]) {
+      const value = formatActivityMetric(key, total[key]);
+      if (value !== null) lines.push(`- ${activityMetricLabel(key)}：${value}`);
+    }
+    if (cache.laps?.length) {
+      lines.push("", "### FIT 计圈", ...renderLapGroupTable({ laps: cache.laps.map((/** @type {ArchiveRecord} */ lap) => ({ lap_index: lap.lap_index, normalized_metrics: lap })) }, true));
+    }
+    lines.push("");
+  }
+  if (activity.sport_type === 101) {
+    lines.push("## 跑步机坡度");
+    const grade = cache?.record_grade;
+    const lapGrades = (cache?.laps ?? []).filter((/** @type {ArchiveRecord} */ lap) => lap.average_grade_percent !== null && lap.average_grade_percent !== undefined);
+    if (cache?.total?.average_grade_percent != null) lines.push(`- FIT 平均坡度：${formatLapQuantity(cache.total.average_grade_percent, "%")}`);
+    if (grade) lines.push(`- FIT 记录坡度范围：${formatLapQuantity(grade.min_percent, "%")} ～ ${formatLapQuantity(grade.max_percent, "%")}（${grade.sample_count} 个有效样本）`);
+    if (lapGrades.length) lines.push("- 分段平均坡度：见 FIT 计圈表。");
+    if (cache?.total?.average_grade_percent == null && !grade && !lapGrades.length) {
+      lines.push(cache ? "- 坡度：未记录（FIT 无标准 grade / avg_grade 字段）。" : "- 坡度：未知（尚无可用的 FIT 跑步摘要）。");
+    }
+    lines.push("- 坡度单位为 %；记录值不等同于已核实的跑步机设定值。累计爬升单独保留，不反推设定坡度。", "");
+  }
+  return lines;
+}
+
 /** @param {string} value @returns {string} */
 function markdownCell(value) {
   return String(value ?? "—").replaceAll("|", "\\|").replaceAll("\n", " ").replaceAll("\r", " ");
@@ -1287,15 +1350,16 @@ function formatLapCell(key, value) {
   return activityMetricValue(value) ?? "—";
 }
 
-/** @param {ArchiveRecord} group @returns {string[]} */
-function renderLapGroupTable(group) {
+/** @param {ArchiveRecord} group @param {boolean} [includeGrade] @returns {string[]} */
+function renderLapGroupTable(group, includeGrade = false) {
   const laps = Array.isArray(group?.laps) ? group.laps : [];
   if (!laps.length) return [];
-  const header = `| ${COROS_LAP_TABLE_COLUMNS.map((column) => column.label).join(" | ")} |`;
-  const separator = `| ${COROS_LAP_TABLE_COLUMNS.map(() => "---:").join(" | ")} |`;
+  const columns = includeGrade ? [...COROS_LAP_TABLE_COLUMNS, { key: "average_grade_percent", label: "平均坡度 (%)", unit: "%" }] : COROS_LAP_TABLE_COLUMNS;
+  const header = `| ${columns.map((column) => column.label).join(" | ")} |`;
+  const separator = `| ${columns.map(() => "---:").join(" | ")} |`;
   const rows = laps.map((lap, index) => {
     const metrics = lap?.normalized_metrics ?? {};
-    return `| ${COROS_LAP_TABLE_COLUMNS.map((column) => markdownCell(formatLapCell(column.key, column.key === "lap_index" ? (lap?.lap_index ?? index + 1) : metrics[column.key]))).join(" | ")} |`;
+    return `| ${columns.map((column) => markdownCell(column.key === "average_grade_percent" ? formatLapQuantity(metrics[column.key], "%") : formatLapCell(column.key, column.key === "lap_index" ? (lap?.lap_index ?? index + 1) : metrics[column.key]))).join(" | ")} |`;
   });
   return [header, separator, ...rows];
 }
@@ -1317,7 +1381,7 @@ function renderActivityDetailSections(activity) {
   if (extendedSummary.length || sportMetrics.length) {
     lines.push("## 详细指标");
     for (const key of extendedSummary) {
-      const value = activityMetricValue(summary[key]);
+      const value = formatActivityMetric(key, summary[key]);
       if (value !== null) lines.push(`- ${activityMetricLabel(key)}：${value}`);
     }
     lines.push(...sportMetrics);
@@ -1342,6 +1406,7 @@ function renderActivityDetailSections(activity) {
     }
   }
   const warnings = Array.isArray(activity.lap_field_warnings) ? activity.lap_field_warnings : [];
+  lines.push(...renderFitRunningSummary(activity));
   if (warnings.length) {
     lines.push("## 解析提示");
     lines.push(`- 未识别 provider 字段：${warnings.join("、")}（已保留在 JSON，未进入分段表格）`);
@@ -1396,5 +1461,5 @@ function routeIndexNote(registry, activities) {
 /** @param {{ targetDate: string, timezone: string, now: Date, workout: SourceResult, coros: SourceResult, activities: NormalizedActivity[], errors: SafeError[] }} input */
 function dailyNote({ targetDate, timezone, now, workout, coros, activities, errors }) {
   const hub = dailyHubModel({ targetDate, timezone, now, workout, coros, activities, errors });
-  return dailyHubNote(hub);
+  return dailyHubNote(hub, { sessions: workout.sessions, activities });
 }

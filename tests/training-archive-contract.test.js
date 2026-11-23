@@ -53,7 +53,7 @@ test("Training Archive wire catalog preserves lap groups and provider fields", a
   assert.match(wire, /group_type/);
   assert.match(wire, /field_catalog_version/);
   assert.match(wire, /lap_field_warnings/);
-  assert.match(wire, /projection_version: 2/);
+  assert.match(wire, /projection_version: 3/);
   assert.match(wire, /COROS app labels/);
   assert.match(wire, /coros-field-catalog-v2\.md/);
   assert.match(wire, /activity_ref.*labelId/i);

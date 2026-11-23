@@ -2,6 +2,7 @@
 
 import { addDays, dateSpan, isValidLocalDate, localDate } from "./util.js";
 import { COROS_FIELD_CATALOG_VERSION, normalizeCorosLapMetrics, unknownCorosProviderFields } from "./coros-field-catalog.js";
+import { normalizeFitRunningSummary } from "./fit-running-summary.js";
 
 export const COROS_SPORT_TYPES = Object.freeze({
   100: "outdoor_run",
@@ -329,6 +330,7 @@ export function normalizeCorosActivity(raw, context) {
     provider_shape: normalizeProviderShape(raw),
     lap_groups: lapGroups,
     lap_field_warnings: lapFieldWarnings,
+    ...([100, 101, 102].includes(sportType) && raw.fit_running_summary ? { fit_running_summary: normalizeFitRunningSummary(raw.fit_running_summary) } : {}),
   };
 }
 

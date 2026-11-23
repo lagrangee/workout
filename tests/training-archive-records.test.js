@@ -120,7 +120,7 @@ test("COROS trail-run laps normalize screenshot fields and render one table per 
   });
 
   const note = corosActivityNote(normalized);
-  assert.match(note, /projection_version: 2/);
+  assert.match(note, /projection_version: 3/);
   assert.match(note, /### 1 km 分段/);
   assert.match(note, /\| 段 \| 距离 \| 时间 \| 累计时间 \| 上升 \| 下降 \| 平均心率 \| 最大心率 \| 步频 \| 步幅 \| 平均配速 \| 等效配速 \| 垂直速度 \| 跑步功率 \|/);
   assert.match(note, /\| 1 \| 1\.00 km \| 9:29 \| 9:29 \| 39 m \| 14 m \| 150 bpm \| 162 bpm \| 137 spm \| 77 cm \| 9'29"\/km \| 7'51"\/km \| 158 m\/h \| 172 W \|/);
@@ -347,7 +347,7 @@ test("ticket 01 sync accepts an explicit local date and reruns the same activity
     assert.equal(second.records_written.activities, 1);
     assert.equal(publishCount, 2);
     const daily = await readFile(join(archiveDir, "daily/2026-08-07.md"), "utf8");
-    assert.equal((daily.match(/\[\[data\/coros\/2026-08-07-coros-backfill\]\]/g) || []).length, 1);
+    assert.equal((daily.split("\n---\n")[1].match(/\[\[data\/coros\/2026-08-07-coros-backfill\]\]/g) || []).length, 1);
   } finally {
     await rm(archiveDir, { recursive: true, force: true });
   }

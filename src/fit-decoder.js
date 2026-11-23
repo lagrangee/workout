@@ -1,6 +1,7 @@
 // @ts-check
 
 import FitParser from "fit-file-parser";
+import { summarizeFitRunning } from "./fit-running-summary.js";
 
 const FIT_DECODE_STATUSES = new Set(["complete", "error", "skipped"]);
 
@@ -23,7 +24,7 @@ export class FitDecodeError extends Error {
  * Decode one FIT artifact into the narrow contract used by route matching.
  * Vendor message shapes and developer field values stay inside this module.
  * @param {unknown} value
- * @returns {{ status: "complete", integrity: true, points: Array<{ lat: number, lon: number, distance_m: number|null, timestamp: string|null }>, metrics: { distance_m: number|null, duration_sec: number|null, start_at: string|null, end_at: string|null }, diagnostics: { decoder: string, record_count: number, gps_point_count: number, developer_field_record_count: number, decoder_errors: string[] } }}
+ * @returns {{ status: "complete", integrity: true, points: Array<{ lat: number, lon: number, distance_m: number|null, timestamp: string|null }>, running_summary: ReturnType<typeof summarizeFitRunning>, metrics: { distance_m: number|null, duration_sec: number|null, start_at: string|null, end_at: string|null }, diagnostics: { decoder: string, record_count: number, gps_point_count: number, developer_field_record_count: number, decoder_errors: string[] } }}
  */
 export function decodeFitActivity(value) {
   const bytes = toFitBytes(value);
@@ -53,6 +54,7 @@ export function decodeFitActivity(value) {
       status: "complete",
       integrity: true,
       points,
+      running_summary: summarizeFitRunning(decoded),
       metrics: {
         distance_m: finiteNonNegative(session?.total_distance ?? session?.totalDistance ?? lastRecord?.distance),
         duration_sec: finiteNonNegative(session?.total_timer_time ?? session?.total_elapsed_time ?? session?.totalTimerTime ?? session?.totalElapsedTime),
