@@ -52,6 +52,44 @@ read-optimized and recoverable from its sources; it is neither a D1 backup nor
 an import path. Cloud projections use an explicit allowlist and exclude route
 coordinates and raw telemetry.
 
+## Integration ownership
+
+The Workout App, the Workout Skill, and the local Training Archive runtime
+share this repository but have separate execution responsibilities:
+
+| Surface | Owns |
+| --- | --- |
+| Workout App and authenticated APIs | Plans, Workout Sessions, execution timers, results, and application read models. Records may display an allowlisted aerobic projection. |
+| Workout Skill | Bounded source selection, existing authorization, invocation of the archive runtime, and interpretation of its verified outcomes. |
+| Local archive runtime | FIT decoding, unit conversion, local summary caches, Training Archive rendering, checkpoints, retries, and safe cloud publication. |
+| Scheduler | The trigger, date rule, destination, and authorization supplied to a Skill invocation. |
+| Daily Control | A lightweight, source-attributed training contribution to the wider Daily review, alongside other domains. |
+
+The archive's `daily/YYYY-MM-DD.md` is a training-only date index. Daily
+Control consumes that index and its linked records, preserves freshness and
+partial-source limits, and writes its own lightweight Evidence. It does not
+own a second training archive or a second FIT decoding/sync pipeline. A shared
+scheduled trigger does not transfer these responsibilities between domains.
+Workout and COROS retain their existing source authority.
+
+### Code ownership
+
+| Location | Execution boundary |
+| --- | --- |
+| `web/`, `src/http.js`, and the Plan/Session application modules | Browser and Worker application surfaces. |
+| `src/training-archive-sync.js`, `src/training-source-snapshot.js`, `src/fit-decoder.js`, `src/training-archive-cloud-publisher.js` | Local archive acquisition, file I/O, decoding, recovery, and publication. |
+| `src/fit-running-summary.js` | Standard FIT summary extraction during local decode; its pure allowlist normalizer also validates cached summaries in shared models. |
+| `src/training-archive.js`, `src/training-records.js` | Shared normalization and projection functions used by application read models and local archive renderers; shared imports do not authorize local file or provider access. |
+| `scripts/sync-training-archive-snapshot.mjs`, `scripts/migrate-training-archive-vault.mjs` | Local executable entry points over those modules. |
+| `skills/workout/` | Agent workflow and references; calls the existing runtime instead of embedding another parser. |
+
+Keep deterministic parsing, normalization, and persisted retry state in the
+tested runtime. Keep caller decisions and evidence interpretation in the
+Skill. Machine paths, credentials, and schedule instances remain local
+operator configuration. Local archive changes are verified through archive
+artifacts and receipts; a successful Worker deployment alone does not prove
+that the local Skill/runtime flow works.
+
 ## Public source versus operator state
 
 Source code, migrations, contracts, synthetic fixtures, and source checks are

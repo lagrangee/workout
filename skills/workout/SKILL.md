@@ -14,6 +14,9 @@ with the runtime owning checkpoints and retries. Keep every read bounded and
 evidence-led; let the Agent choose the analysis structure, tone, and
 recommendation style for the question.
 
+For scheduled invocation or a Daily Control integration, apply the
+[integration ownership boundaries](../../docs/architecture.md#integration-ownership).
+
 ## Process
 
 1. **Scope the request.** Choose the smallest resource that answers the
@@ -108,7 +111,12 @@ week. Workout remains authoritative; plan edits continue through the
 read–validate–confirm–apply–readback flow. Done when no vault edit has been
 presented as a source Plan mutation.
 
-## Manual `sync data`
+## `sync data`
+
+`/workout sync` and `/workout sync data` select the same operation. For an
+explicitly authorized unattended run, first follow
+[Scheduled sync](references/scheduled-sync.md); otherwise use the interactive
+steps below.
 
 `sync data` is an explicit read-then-write operation. It is the only operation
 in this Skill that writes training-history records or publishes the safe cloud
@@ -225,9 +233,10 @@ points, and a bounded local running summary of standard FIT total/lap/grade fiel
 Developer-field values remain local decoder evidence and never enter the cloud
 projection. The route matcher consumes the adapter's normalized points, not a
 vendor message object. A unique `matched` result writes its `route_key` and
-`route_direction` into the same activity JSON and daily note. An
-`unmatched` result with a registration proposal pauses for the user's route
-name; after the name is supplied, append the proposal to
+`route_direction` into the same activity JSON and daily note.
+In an interactive run, an `unmatched` result with a registration proposal
+pauses for the user's route name; after the name is supplied,
+append the proposal to
 `config/routes.json`, mark the current activity as `route_direction: forward`,
 and write its new `route_key`. The proposal contains a start point and an
 approximately 200 m anchor for each entry direction; it does not make
@@ -295,10 +304,11 @@ route fingerprint used by v1.
 It returns `matched`, `ambiguous`, or `unmatched`. A unique match supplies both
 `route_key` and `route_direction`; sync writes them. An `unmatched` result for
 an activity with at least 1 km and two valid endpoints supplies a registration
-proposal; sync asks for a name, seeds each direction with its endpoint plus an
+proposal; interactive sync asks for a name, seeds each direction with its endpoint plus an
 approximately 200 m anchor, applies a 10% initial distance tolerance, then
 writes the registry and activity assignment. An `ambiguous` result never
-creates a new route; sync asks the user to choose an existing route. The
+creates a new route; interactive sync asks the user to choose an existing
+route. Scheduled sync retains either unresolved result without prompting. The
 matcher itself has no network or archive write side effect, so only the sync
 continuation persists a confirmed name. The full FIT sidecar remains the
 fallback for later analysis.

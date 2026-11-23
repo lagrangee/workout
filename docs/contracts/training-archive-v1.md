@@ -134,7 +134,14 @@ local value. A normal analysis read never writes the archive.
 
 ## `sync data`
 
-`sync data` is a manual, read-then-write operation in the `workout` skill.
+`sync data` is an explicitly authorized read-then-write operation in the
+`workout` skill, invoked interactively or by a scheduled task. A scheduled
+task may carry standing authorization for its date rule, local archive, named
+cloud destination, and safe projection; it does not authorize Plan or Session
+mutations. Completed manual and scheduled syncs share the same dated receipt.
+An unattended run skips a date only after verifying successful source reads
+(`complete` or `none`), local artifacts, and cloud publication. A pending cloud
+publication resumes from retained evidence instead of recollecting sources.
 
 - With no date, it targets the previous Athlete-local date.
 - It accepts one explicit local date for a re-run or backfill.
@@ -152,7 +159,10 @@ local value. A normal analysis read never writes the archive.
   unique existing-route match writes `route_key` and `route_direction` into the
   activity archive.
 - An unmatched activity with enough GPS data produces a registration proposal
-  and asks the Athlete for a route name. After the name is supplied, sync adds
+  and, during interactive sync, asks the Athlete for a route name. An unattended
+  run retains the proposal locally with no route assignment and continues
+  archive/cloud publication. Ambiguous matches likewise remain unassigned
+  until a later interactive decision. After the name is supplied, sync adds
   the route to the local registry and writes the new assignment. A short or
   GPS-incomplete activity remains unmatched without a registration prompt.
 - It does not generate daily coaching analysis. Weekly analysis is a separate
