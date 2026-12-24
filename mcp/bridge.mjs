@@ -1,7 +1,6 @@
 // @ts-check
 
 import { PLAN_UPDATE_PACKAGE_V2_SCHEMA, PLAN_UPDATE_WEEKDAYS, validateSchemaValue } from "../src/plan-update-structure.js";
-import { saveTrainingPlanLocal } from "../src/training-plan-local.js";
 
 /** @typedef {import("../types/interfaces.js").JsonRecord} JsonRecord */
 /** @typedef {import("../types/interfaces.js").JsonSchema} JsonSchema */
@@ -148,8 +147,8 @@ export class WorkoutApiError extends Error {
 }
 
 export class WorkoutApiClient {
-  /** @param {{ origin?: string, token?: string, archiveDir?: string, fetchImpl?: typeof globalThis.fetch }} [options] */
-  constructor({ origin, token, archiveDir, fetchImpl = globalThis.fetch } = {}) {
+  /** @param {{ origin?: string, token?: string, archiveDir?: string, localPlanWriter?: (input: { archiveDir: string, plan: any }) => Promise<any>, includeLocalArchive?: boolean, fetchImpl?: typeof globalThis.fetch }} [options] */
+  constructor({ origin, token, archiveDir, localPlanWriter, includeLocalArchive = true, fetchImpl = globalThis.fetch } = {}) {
     if (typeof origin !== "string" || !origin) throw new Error("WORKOUT_AGENT_API_ORIGIN is required");
     if (typeof token !== "string" || !token) throw new Error("WORKOUT_AGENT_TOKEN is required");
     const parsed = new URL(origin);
@@ -159,10 +158,12 @@ export class WorkoutApiClient {
     this.baseUrl = `${parsed.toString().replace(/\/$/, "")}/api/agent/v1`;
     this.token = token;
     this.archiveDir = archiveDir;
+    this.localPlanWriter = localPlanWriter;
+    this.includeLocalArchive = includeLocalArchive;
     this.fetchImpl = fetchImpl;
   }
 
-  listTools() { return TOOL_DEFINITIONS.map((tool) => ({ ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties }, ...(tool.inputSchema.required ? { required: [...tool.inputSchema.required] } : {}) }, annotations: { ...tool.annotations } })); }
+  listTools() { return TOOL_DEFINITIONS.filter((tool) => this.includeLocalArchive || tool.name !== "workout_save_plan_local").map((tool) => ({ ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties }, ...(tool.inputSchema.required ? { required: [...tool.inputSchema.required] } : {}) }, annotations: { ...tool.annotations } })); }
 
   /** @template {WorkoutToolName} Name @param {Name} name @param {WorkoutToolArguments[Name]} [args] */
   async callTool(name, args = /** @type {WorkoutToolArguments[Name]} */ ({})) {
@@ -198,10 +199,10 @@ export class WorkoutApiClient {
   /** @param {WorkoutToolArguments["workout_save_plan_local"]} [args] */
   async savePlanLocal(args = {}) {
     assertToolArguments("workout_save_plan_local", args);
-    if (typeof this.archiveDir !== "string" || !this.archiveDir.trim()) throw new WorkoutApiError("local_archive_unavailable", "WORKOUT_ARCHIVE_DIR is required for plan2local");
+    if (!this.includeLocalArchive || typeof this.localPlanWriter !== "function" || typeof this.archiveDir !== "string" || !this.archiveDir.trim()) throw new WorkoutApiError("local_archive_unavailable", "WORKOUT_ARCHIVE_DIR is required for plan2local");
     const plan = await this.getPlan();
     try {
-      return await saveTrainingPlanLocal({ archiveDir: this.archiveDir, plan });
+      return await this.localPlanWriter({ archiveDir: this.archiveDir, plan });
     } catch (/** @type {any} */ error) {
       throw new WorkoutApiError(error?.code ?? "local_archive_write_failed", error instanceof Error ? error.message : "Local plan projection failed");
     }

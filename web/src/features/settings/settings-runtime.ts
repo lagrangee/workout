@@ -13,6 +13,7 @@ export interface PendingAgentToken {
   authEpoch: number;
   runtimeEpoch: number;
   token: string;
+  tokenId?: string;
   createdAt: string | null;
   rotatedAt: string | null;
   message: string;
@@ -24,6 +25,7 @@ export interface RetainedSettingsState {
   profile: RetainedProfileState | null;
   draft: string;
   agentToken: string | null;
+  agentTokenId: string | null;
   pendingAgentToken: PendingAgentToken | null;
   epoch: number;
   profileLoadGeneration: number;
@@ -55,6 +57,7 @@ export function retainedStateFor(app: WorkoutAppStore): RetainedSettingsState {
     profile: null,
     draft: "",
     agentToken: null,
+    agentTokenId: null,
     pendingAgentToken: null,
     epoch: 0,
     profileLoadGeneration: 0,
@@ -99,6 +102,7 @@ export function bindRetainedStateToAthlete(
   state.profile = null;
   state.draft = "";
   state.agentToken = null;
+  state.agentTokenId = null;
   state.pendingAgentToken = null;
 }
 
@@ -118,5 +122,6 @@ export function clearRetainedState(state: RetainedSettingsState): void {
   state.profile = null;
   state.draft = "";
   state.agentToken = null;
+  state.agentTokenId = null;
   state.pendingAgentToken = null;
 }

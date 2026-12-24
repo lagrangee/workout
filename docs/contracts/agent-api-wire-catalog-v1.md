@@ -17,14 +17,27 @@ AgentAccessStatus = {
   active: boolean,
   created_at: Instant|null,
   rotated_at: Instant|null,
-  revoked_at: Instant|null
+  revoked_at: Instant|null,
+  tokens: NamedAgentTokenMetadata[]
+}
+NamedAgentTokenMetadata = {
+  id: string,
+  name: string,
+  scope: "read" | "read_write",
+  created_at: Instant
 }
 ```
 
-The create/rotate response is:
+`active` and the lifecycle fields describe the legacy unnamed Token; `tokens`
+contains only active named Tokens. The named create response is
+`NamedAgentTokenMetadata & { token: string, copy_available: true }` and
+`DELETE /api/private/agent-access?id=<token-id>` returns `{ revoked: true }`
+for an existing named Token (404 if absent).
+
+The legacy create/rotate response is:
 
 ```text
-AgentAccessCreated = AgentAccessStatus & {
+AgentAccessCreated = Omit<AgentAccessStatus, "tokens"> & {
   token: string,
   copy_available: true
 }
@@ -58,7 +71,7 @@ AgentManifest = {
            daily_context: string, routes: string, route: string,
            route_history: string },
   endpoints: object,
-  capabilities: ["read", "plan:write", "plan-batch:write", "planned-day:move", "aerobic:write"]
+  capabilities: ["read"] | ["read", "plan:write", "plan-batch:write", "planned-day:move", "aerobic:write"]
 }
 ```
 

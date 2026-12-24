@@ -18,7 +18,7 @@ export const REQUIRED_PRODUCTION_SECRET_NAMES = Object.freeze([
   "COACH_ENCRYPTION_SECRET",
   "COACH_LOOKUP_SECRET",
 ]);
-export const WORKER_FIRST_ROUTES = Object.freeze(["/", "/api/*", "/coach/*", "/healthz", "/app"]);
+export const WORKER_FIRST_ROUTES = Object.freeze(["/", "/api/*", "/coach/*", "/healthz", "/app", "/mcp"]);
 const WORKER_FIRST_ROUTES_TOML = `[${WORKER_FIRST_ROUTES.map((route) => JSON.stringify(route)).join(", ")}]`;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

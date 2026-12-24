@@ -427,6 +427,39 @@ describe("Settings supporting state boundaries", () => {
     }
   });
 
+  it("creates and revokes named Agent Tokens without touching the legacy connection", async () => {
+    const tokens = [{ id: "daily", name: "Daily", scope: "read", created_at: "2026-09-01T00:00:00Z" }];
+    const harness = settingsHarness(async (path: string, options?: RequestInit) => {
+      if (path === "/api/private/me") return { athlete_key: "athlete", display_name: "Athlete", timezone: "Asia/Shanghai" };
+      if (path === "/api/private/coach-share") return { active: false };
+      if (path === "/api/private/agent-access" && options?.method === "POST") {
+        expect(JSON.parse(String(options.body))).toEqual({ name: "Dot", scope: "read_write" });
+        const entry = { id: "dot", name: "Dot", scope: "read_write", created_at: "2026-09-01T00:00:00Z" };
+        tokens.push(entry);
+        return { ...entry, token: "synthetic-dot-token" };
+      }
+      if (path === "/api/private/agent-access?id=daily" && options?.method === "DELETE") { tokens.splice(0, 1); return { revoked: true }; }
+      if (path === "/api/private/agent-access") return { active: true, tokens: [...tokens], created_at: null, rotated_at: null, revoked_at: null };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const wrapper = mount(SettingsPage, { props: { app: harness.app } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("Daily · 只读");
+    await wrapper.get('input[placeholder="例如 Dot、Grok Bot"]').setValue("Dot");
+    await wrapper.get("select").setValue("read_write");
+    wrapper.get('input[placeholder="例如 Dot、Grok Bot"]').element.closest("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(wrapper.text()).toContain("Dot · 读写");
+    expect((wrapper.get('input[aria-label="本次 Agent Token"]').element as HTMLInputElement).value).toBe("synthetic-dot-token");
+    await wrapper.get('button[aria-label="撤销 Daily"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('button[aria-label="撤销 Daily"]').exists()).toBe(false);
+    expect(wrapper.find('button[aria-label="撤销 Dot"]').exists()).toBe(true);
+    expect(button(wrapper, "撤销旧版 Token").exists()).toBe(true);
+    expect((wrapper.get('input[aria-label="本次 Agent Token"]').element as HTMLInputElement).value).toBe("synthetic-dot-token");
+    wrapper.unmount();
+  });
+
   it("does not append a profile read while a private 401 opens one auth epoch", async () => {
     const unauthorized = new WorkoutApiError("请先登录", 401, {
       error: { code: "authentication_required", message: "请先登录", details: [] },

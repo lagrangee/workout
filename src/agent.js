@@ -1,11 +1,15 @@
 // @ts-check
 
-import { base64UrlEncode, constantTimeEqual } from "./util.js";
+import { base64UrlEncode, constantTimeEqual, opaqueKey } from "./util.js";
 
 /** @typedef {import("../types/interfaces.js").AgentState} AgentState */
 /** @typedef {import("../types/interfaces.js").AgentStore} AgentStore */
 /** @typedef {import("./types.js").WorkerEnv} WorkerEnv */
 
+/** @typedef {import("./types.js").NamedAgentToken} NamedAgentToken */
+/** @typedef {import("./types.js").AgentTokenScope} AgentTokenScope */
+
+export const AGENT_WRITE_CAPABILITIES = ["plan:write", "plan-batch:write", "planned-day:move", "aerobic:write"];
 const AGENT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{40,60}$/;
 
 /** @param {WorkerEnv} env */
@@ -59,13 +63,47 @@ export function agentAccessStatus(state) {
     created_at: access?.created_at ?? null,
     rotated_at: access?.rotated_at ?? null,
     revoked_at: access?.revoked_at ?? null,
+    tokens: (state.agent_tokens ?? []).map(namedTokenMetadata),
   };
+}
+
+/** @param {NamedAgentToken} entry */
+function namedTokenMetadata(entry) {
+  return { id: entry.id, name: entry.name, scope: entry.scope, created_at: entry.created_at };
+}
+
+/** @param {AgentState} state @param {WorkerEnv} env @param {Date} now @param {string} name @param {AgentTokenScope} scope */
+export async function createNamedAgentToken(state, env, now, name, scope) {
+  const token = generateAgentToken();
+  const entry = { id: opaqueKey("agent"), name, scope, created_at: now.toISOString(), token_digest: await agentTokenDigest(token, env) };
+  (state.agent_tokens ??= []).push(entry);
+  return { ...namedTokenMetadata(entry), token, copy_available: true };
+}
+
+/** @param {AgentState} state @param {string} id */
+export function revokeNamedAgentToken(state, id) {
+  const entries = state.agent_tokens ?? [];
+  const next = entries.filter((entry) => entry.id !== id);
+  if (next.length === entries.length) return false;
+  state.agent_tokens = next;
+  return true;
+}
+
+/** @param {AgentState} state @param {string} digest */
+export function agentScopeForDigest(state, digest) {
+  const legacy = state.agent_access;
+  if (legacy && !legacy.revoked_at && constantTimeEqual(legacy.token_digest, digest)) return "read_write";
+  const entry = (state.agent_tokens ?? []).find((candidate) => constantTimeEqual(candidate.token_digest, digest));
+  return entry?.scope === "read" || entry?.scope === "read_write" ? entry.scope : null;
 }
 
 /** @param {AgentStore} store @param {string} token @param {WorkerEnv} env */
 export async function findAgentInStore(store, token, env) {
   if (typeof token !== "string" || !AGENT_TOKEN_PATTERN.test(token)) return null;
   const digest = await agentTokenDigest(token, env);
-  if (typeof store.findByAgentDigest === "function") return store.findByAgentDigest(digest);
-  return (await store.all()).find((state) => state.agent_access && !state.agent_access.revoked_at && constantTimeEqual(state.agent_access.token_digest, digest)) ?? null;
+  const state = typeof store.findByAgentDigest === "function"
+    ? await store.findByAgentDigest(digest)
+    : (await store.all()).find((candidate) => agentScopeForDigest(candidate, digest)) ?? null;
+  const scope = state && agentScopeForDigest(state, digest);
+  return state && scope ? { state, digest, scope } : null;
 }

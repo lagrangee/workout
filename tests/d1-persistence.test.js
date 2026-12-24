@@ -772,6 +772,68 @@ test("a cold Agent Planned Day move reuses authenticated D1 state and stays belo
   }
 });
 
+test("a cold remote MCP Planned Day move verifies readback within the Worker query budget", async (t) => {
+  const { sqlite, db, store } = createDatabase();
+  try {
+    const seeded = await seedCanonicalHistory(store, 201);
+    const state = await store.getByEmail(seeded.email);
+    const plan = {
+      schema_version: 2,
+      effective_from: "2026-08-24",
+      week: Object.fromEntries(WEEKDAYS.map((weekday) => [weekday, null])),
+    };
+    plan.week.saturday = { ...structuredClone(canonicalPlan().week.monday), title: "下肢力量与下坡耐受" };
+    plan.week.sunday = { kind: "rest" };
+    appendPlanRevision(state, plan, new Date("2026-08-23T04:00:00.000Z"));
+    await store.save(state, { now: "2026-08-23T04:00:00.000Z" });
+
+    const env = {
+      DB: db,
+      LOCAL_AUTH: "true",
+      PUBLIC_ORIGIN: "https://workout.example",
+      ATHLETE_A_EMAIL: "athlete-a@example.invalid",
+      ATHLETE_B_EMAIL: "athlete-b@example.invalid",
+      DEFAULT_TIMEZONE: "Asia/Shanghai",
+      AGENT_TOKEN_SECRET: "test-only-agent-token-secret",
+    };
+    const handler = createHandler(env, { clock: () => new Date("2026-08-30T04:00:00.000Z") });
+    const accessResponse = await handler.fetch(new Request("https://workout.example/api/private/agent-access", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://workout.example", "x-athlete-email": state.email },
+      body: JSON.stringify({ name: "remote", scope: "read_write" }),
+    }), env);
+    assert.equal(accessResponse.status, 201);
+    const token = (await accessResponse.json()).token;
+    const move = { source_date: "2026-08-29", target_date: "2026-08-30" };
+    const validateResponse = await handler.fetch(new Request("https://workout.example/api/agent/v1/planned-day-moves/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ move }),
+    }), env);
+    assert.equal(validateResponse.status, 200);
+    const preview = await validateResponse.json();
+
+    db.queryExecutionCount = 0;
+    const applyResponse = await handler.fetch(new Request("https://workout.example/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workout_apply_planned_day_move", arguments: { move, move_digest: preview.move_digest, base_plan_digest: preview.base_plan_digest, confirmed: true, idempotency_key: "d1-mcp-planned-day-move" } } }),
+    }), env);
+    assert.equal(applyResponse.status, 200);
+    const applied = await applyResponse.json();
+    assert.equal(applied.result.structuredContent.readback.status, "verified");
+    assert.ok(db.queryExecutionCount <= D1_WORKER_QUERY_BUDGET, `Remote MCP Planned Day move used ${db.queryExecutionCount} D1 queries`);
+    assert.ok(db.queryExecutionCount < D1_INVOCATION_LIMIT, `Remote MCP Planned Day move exceeded the D1 limit with ${db.queryExecutionCount} queries`);
+    t.diagnostic(`Remote MCP Planned Day move query count with 201 Sessions = ${db.queryExecutionCount}, Worker budget = ${D1_WORKER_QUERY_BUDGET}, D1 limit = ${D1_INVOCATION_LIMIT}`);
+
+    const readback = await store.getByEmail(state.email);
+    assert.equal(readback.planned_days.find((day) => day.date === "2026-08-29").kind, "rest");
+    assert.equal(readback.planned_days.find((day) => day.date === "2026-08-30").kind, "workout");
+  } finally {
+    sqlite.close();
+  }
+});
+
 test("a real HTTP correction with 201 Sessions stays below the D1 invocation limit", async (t) => {
   const { sqlite, db, store } = createDatabase();
   try {
@@ -825,4 +887,56 @@ test("a real HTTP correction with 201 Sessions stays below the D1 invocation lim
   } finally {
     sqlite.close();
   }
+});
+
+
+test("named Agent lookup rows survive another token's revocation; stale writes cannot revive revoked tokens", async () => {
+  const { sqlite, store } = createDatabase();
+  try {
+    const state = await createAthlete(store);
+    state.agent_access = { token_digest: "legacy-agent", revoked_at: null };
+    state.agent_tokens = [
+      { id: "daily", name: "Daily", scope: "read", created_at: state.updated_at, token_digest: "daily-digest" },
+      { id: "dot", name: "Dot", scope: "read_write", created_at: state.updated_at, token_digest: "dot-digest" },
+    ];
+    await store.save(state);
+    assert.equal((await store.findByAgentDigest("daily-digest")).athlete_key, state.athlete_key);
+    assert.equal((await store.findByAgentDigest("dot-digest")).athlete_key, state.athlete_key);
+    const stale = await store.getByEmail(state.email);
+    const winning = await store.getByEmail(state.email);
+    winning.agent_tokens = winning.agent_tokens.filter((token) => token.id !== "daily");
+    await store.save(winning);
+    stale.agent_tokens.push({ id: "new", name: "New", scope: "read", created_at: stale.updated_at, token_digest: "new-digest" });
+    await assert.rejects(store.save(stale), (error) => error?.code === "D1_CONCURRENCY_CONFLICT");
+    assert.equal(await store.findByAgentDigest("daily-digest"), null);
+    assert.equal(await store.findByAgentDigest("new-digest"), null);
+    assert.equal((await store.findByAgentDigest("legacy-agent")).athlete_key, state.athlete_key);
+    assert.equal((await store.findByAgentDigest("dot-digest")).athlete_key, state.athlete_key);
+    assert.deepEqual(sqlite.prepare("SELECT token_digest FROM agent_token_lookup WHERE athlete_key = ? ORDER BY token_digest").all(state.athlete_key).map((row) => row.token_digest), ["dot-digest", "legacy-agent"]);
+  } finally { sqlite.close(); }
+});
+
+
+test("D1 Agent mutation rejects token revoked after authentication but before transaction", async () => {
+  const { sqlite, db, store } = createDatabase();
+  try {
+    const state = await createAthlete(store);
+    const env = { DB: db, LOCAL_AUTH: "true", PUBLIC_ORIGIN: "https://workout.example", ATHLETE_A_EMAIL: state.email, ATHLETE_B_EMAIL: "athlete-b@example.invalid", DEFAULT_TIMEZONE: "Asia/Shanghai", AGENT_TOKEN_SECRET: "test-only-agent-token-secret" };
+    const handler = createHandler(env);
+    const created = await handler.fetch(new Request("https://workout.example/api/private/agent-access", { method: "POST", headers: { "x-athlete-email": state.email, Origin: "https://workout.example" }, body: JSON.stringify({ name: "writer", scope: "read_write" }) }), env);
+    assert.equal(created.status, 201);
+    const { id, token } = await created.json();
+    const request = new Request("https://workout.example/api/agent/v1/plan-updates/apply", { method: "POST", headers: { "Authorization": `Bearer ${token}`, "Idempotency-Key": "revocation-race" }, body: "{}" });
+    const readBody = request.text.bind(request);
+    request.text = async () => {
+      const current = await store.getByEmail(state.email);
+      current.agent_tokens = current.agent_tokens.filter((entry) => entry.id !== id);
+      await store.save(current);
+      return readBody();
+    };
+    const denied = await handler.fetch(request, env);
+    assert.equal(denied.status, 401);
+    assert.equal((await denied.json()).error.code, "agent_unauthorized");
+    assert.equal((await store.getByEmail(state.email)).idempotency_records.length, 0);
+  } finally { sqlite.close(); }
 });

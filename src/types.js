@@ -70,7 +70,10 @@
 
 /** @typedef {{ token_digest: string, created_at: string, rotated_at: string | null, revoked_at: string | null }} AgentAccess */
 
-/** @typedef {{ athlete_key: string, email: string, display_name: string, timezone: string, plan_revisions: PlanRevision[], sessions: WorkoutSession[], agent_access: AgentAccess | null }} AthleteState */
+/** @typedef {"read" | "read_write"} AgentTokenScope */
+/** @typedef {{ id: string, name: string, scope: AgentTokenScope, created_at: string, token_digest: string }} NamedAgentToken */
+
+/** @typedef {{ athlete_key: string, email: string, display_name: string, timezone: string, plan_revisions: PlanRevision[], sessions: WorkoutSession[], agent_access: AgentAccess | null, agent_tokens?: NamedAgentToken[] }} AthleteState */
 
 /** @typedef {{ DB?: unknown, ASSETS?: unknown, STORE?: unknown, ENVIRONMENT?: "development" | "production", PRODUCTION_HOST?: string, PUBLIC_ORIGIN?: string, RELEASE_REVISION?: string, DEFAULT_TIMEZONE?: string, ATHLETE_A_EMAIL?: string, ATHLETE_B_EMAIL?: string, ATHLETE_A_DISPLAY_NAME?: string, ATHLETE_B_DISPLAY_NAME?: string, LOCAL_AUTH?: string, AUTH_A_PASSWORD?: string, AUTH_B_PASSWORD?: string, AUTH_SESSION_SECRET?: string, AUTH_LOGIN_LIMIT?: string | number, AUTH_LOGIN_CLIENT_LIMIT?: string | number, AUTH_LOGIN_WINDOW_SECONDS?: string | number, AUTH_LOGIN_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success?: boolean }> | { success?: boolean } }, AUTH_LOGIN_CLIENT_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success?: boolean }> | { success?: boolean } }, SECURITY_EVENT_SINK?: ((event: Record<string, unknown>) => void) | { emit(event: Record<string, unknown>): void }, AGENT_TOKEN_SECRET?: string }} WorkerEnv */
 

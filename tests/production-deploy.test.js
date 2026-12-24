@@ -294,7 +294,7 @@ test("production config is derived from the public placeholder without mutating 
       directory: "../dist",
       binding: "ASSETS",
       not_found_handling: "single-page-application",
-      run_worker_first: ["/", "/api/*", "/coach/*", "/healthz", "/app"],
+      run_worker_first: ["/", "/api/*", "/coach/*", "/healthz", "/app", "/mcp"],
     },
     ratelimits: [{
       name: "COACH_RATE_LIMITER",

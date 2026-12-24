@@ -60,7 +60,7 @@ The runner performs these operations in order:
    `DEFAULT_TIMEZONE=Asia/Shanghai`, adds the eight required Worker secret
    names, and creates `COACH_RATE_LIMITER` with the contract 120 requests per
    60 seconds. The exact Worker-first list is `/`, `/api/*`, `/coach/*`,
-   `/healthz`, and `/app`; hashed assets remain asset-first. It writes the
+   `/healthz`, `/app`, and `/mcp`; hashed assets remain asset-first. It writes the
    ignored file with mode `0600` and never logs the origin, hostname, revision,
    D1 ID, or namespace.
 7. With Cloudflare credentials scoped only to the preflight step, capture and

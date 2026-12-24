@@ -22,14 +22,26 @@ interface ShareState {
   url: string | null;
 }
 
+interface NamedAgentToken {
+  id: string;
+  name: string;
+  scope: "read" | "read_write";
+  created_at: string;
+}
+
 interface AgentAccessState {
   active: boolean;
   created_at: string | null;
   rotated_at: string | null;
   revoked_at: string | null;
+  tokens?: NamedAgentToken[];
 }
 
 interface AgentTokenResponse extends AgentAccessState {
+  token: string;
+}
+
+interface NamedAgentTokenResponse extends NamedAgentToken {
   token: string;
 }
 
@@ -110,6 +122,9 @@ const sharePending = toRef(retained, "sharePending");
 const agentAccess = ref<AgentAccessState | null>(null);
 const agentAccessStatus = ref<LoadStatus>("loading");
 const agentAccessPending = toRef(retained, "agentAccessPending");
+const agentName = ref("");
+const agentScope = ref<NamedAgentToken["scope"]>("read");
+const namedTokenSupport = computed(() => Array.isArray(agentAccess.value?.tokens));
 const agentAccessToken = computed<string | null>({
   get: () => verifiedAthleteKey.value
     && retained.athleteKey === verifiedAthleteKey.value
@@ -154,7 +169,7 @@ let instanceActive = true;
 
 const currentPlan = computed(() => props.app.state.plan?.current ?? null);
 const futurePlans = computed(() => props.app.state.plan?.future ?? []);
-const agentAccessActive = computed(() => Boolean(agentAccessToken.value) || Boolean(agentAccess.value?.active));
+const agentAccessActive = computed(() => Boolean(agentAccessToken.value && !retained.agentTokenId) || Boolean(agentAccess.value?.active));
 const isBatchPreview = computed(() => planEditorMode.value === "batch");
 const batchPreviewUpdates = computed<JsonRecord[]>(() => {
   const updates = preview.value?.updates;
@@ -220,7 +235,9 @@ function releasePendingAgentToken(): void {
     || pending.athleteKey !== retained.athleteKey) return;
   retained.pendingAgentToken = null;
   retained.agentToken = pending.token;
-  agentAccess.value = {
+  retained.agentTokenId = pending.tokenId ?? null;
+  if (!pending.tokenId) agentAccess.value = {
+    ...agentAccess.value,
     active: true,
     created_at: pending.createdAt,
     rotated_at: pending.rotatedAt,
@@ -263,6 +280,8 @@ function resetLocalAuthState(authRequired: boolean): void {
   verifiedAthleteKey.value = null;
   transientDraft.value = "";
   transientAgentToken.value = null;
+  agentName.value = "";
+  agentScope.value = "read";
   displayName.value = "";
   timezone.value = props.app.state.today?.timezone ?? "Asia/Shanghai";
   profileDirty.value = false;
@@ -667,10 +686,13 @@ async function revokeAgentToken(): Promise<void> {
       method: "DELETE",
     });
     if (generation !== retained.agentAccessMutationGeneration || !runtimeIdentityIsCurrent(runtime)) return;
-    retained.pendingAgentToken = null;
-    retained.agentToken = null;
+    if (!retained.agentTokenId) {
+      retained.pendingAgentToken = null;
+      retained.agentToken = null;
+    }
     if (!runtimeIsCurrent(runtime)) return;
     agentAccess.value = {
+      ...agentAccess.value,
       active: false,
       created_at: agentAccess.value?.created_at ?? null,
       rotated_at: agentAccess.value?.rotated_at ?? null,
@@ -678,6 +700,55 @@ async function revokeAgentToken(): Promise<void> {
     };
     agentAccessStatus.value = "ready";
     props.app.setMessage(result.revoked ? "Agent Token 已撤销" : "没有启用的 Agent Token");
+  } catch (error) {
+    if (generation === retained.agentAccessMutationGeneration && runtimeIsCurrent(runtime)) props.app.setError(error);
+  } finally {
+    if (generation === retained.agentAccessMutationGeneration) agentAccessPending.value = false;
+  }
+}
+
+async function issueNamedAgentToken(): Promise<void> {
+  const name = agentName.value.trim();
+  if (!name || agentAccessPending.value || authUnavailable.value || profileStatus.value !== "ready"
+    || agentAccessStatus.value !== "ready" || !namedTokenSupport.value) return;
+  const generation = ++retained.agentAccessMutationGeneration;
+  const runtime = runtimeSnapshot();
+  agentAccessPending.value = true;
+  props.app.clearError();
+  try {
+    const result = await props.app.api.request<NamedAgentTokenResponse>("/api/private/agent-access", {
+      method: "POST",
+      body: JSON.stringify({ name, scope: agentScope.value }),
+    });
+    if (generation !== retained.agentAccessMutationGeneration || !runtimeIdentityIsCurrent(runtime)) return;
+    retained.pendingAgentToken = {
+      athleteKey: runtime.athleteKey as string, authEpoch: runtime.authEpoch, runtimeEpoch: runtime.epoch,
+      token: result.token, tokenId: result.id, createdAt: result.created_at, rotatedAt: null,
+      message: `Agent Token ${result.name} 已创建，请立即保存`,
+    };
+    if (runtimeIsCurrent(runtime)) agentName.value = "";
+  } catch (error) {
+    if (generation === retained.agentAccessMutationGeneration && runtimeIsCurrent(runtime)) props.app.setError(error);
+  } finally {
+    if (generation === retained.agentAccessMutationGeneration) agentAccessPending.value = false;
+  }
+}
+
+async function revokeNamedAgentToken(id: string): Promise<void> {
+  if (agentAccessPending.value || authUnavailable.value || profileStatus.value !== "ready"
+    || agentAccessStatus.value !== "ready" || !agentAccess.value?.tokens?.some((token) => token.id === id)) return;
+  const generation = ++retained.agentAccessMutationGeneration;
+  const runtime = runtimeSnapshot();
+  agentAccessPending.value = true;
+  props.app.clearError();
+  try {
+    await props.app.api.request(`/api/private/agent-access?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (generation !== retained.agentAccessMutationGeneration || !runtimeIdentityIsCurrent(runtime)) return;
+    if (retained.agentTokenId === id) {
+      retained.agentToken = null;
+      retained.agentTokenId = null;
+    }
+    if (runtimeIsCurrent(runtime)) props.app.setMessage("Agent Token 已撤销，其它 Token 不受影响");
   } catch (error) {
     if (generation === retained.agentAccessMutationGeneration && runtimeIsCurrent(runtime)) props.app.setError(error);
   } finally {
@@ -939,6 +1010,19 @@ watch(
         重新读取 Agent access
       </button>
     </div>
+    <div v-else-if="namedTokenSupport">
+      <p>每个 Agent 单独使用一个 Token。仅在创建时显示完整 Token；撤销只影响该连接。</p>
+      <div v-for="token in agentAccess?.tokens" :key="token.id" class="hero-actions">
+        <span><strong>{{ token.name }}</strong> · {{ token.scope === 'read' ? '只读' : '读写' }}</span>
+        <button class="secondary" type="button" :disabled="agentAccessPending || authUnavailable || profileStatus !== 'ready'" :aria-label="`撤销 ${token.name}`" @click="revokeNamedAgentToken(token.id)">撤销</button>
+      </div>
+      <form class="settings-form" @submit.prevent="issueNamedAgentToken">
+        <label>Agent 名称<input v-model="agentName" maxlength="60" :disabled="agentAccessPending" placeholder="例如 Dot、Grok Bot" /></label>
+        <label>权限<select v-model="agentScope" :disabled="agentAccessPending"><option value="read">只读</option><option value="read_write">读写</option></select></label>
+        <button class="primary" type="submit" :disabled="!agentName.trim() || agentAccessPending || authUnavailable || profileStatus !== 'ready'">创建 Agent Token</button>
+      </form>
+      <p v-if="agentAccessActive" class="muted">旧版 Token（读写）仍有效，现有连接不需要更换。</p>
+    </div>
     <p v-else-if="agentAccessActive">
       Agent API 访问已启用。Token 只在创建或重新生成后显示一次。
     </p>
@@ -967,7 +1051,7 @@ watch(
           :disabled="agentAccessPending || authUnavailable || profileStatus !== 'ready'"
           @click="issueAgentToken(true)"
         >
-          重新生成 Token
+          {{ namedTokenSupport ? "重新生成旧版 Token" : "重新生成 Token" }}
         </button>
         <button
           class="secondary"
@@ -975,11 +1059,11 @@ watch(
           :disabled="agentAccessPending || authUnavailable || profileStatus !== 'ready'"
           @click="revokeAgentToken"
         >
-          撤销 Token
+          {{ namedTokenSupport ? "撤销旧版 Token" : "撤销 Token" }}
         </button>
       </template>
       <button
-        v-else
+        v-else-if="!namedTokenSupport"
         class="primary"
         type="button"
         :disabled="agentAccessPending || authUnavailable || profileStatus !== 'ready'"

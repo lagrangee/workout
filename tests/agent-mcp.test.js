@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { saveTrainingPlanLocal } from "../src/training-plan-local.js";
 import { McpBridge, WorkoutApiClient } from "../mcp/bridge.mjs";
 
 const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -77,6 +78,7 @@ test("workout_save_plan_local reads the live Plan once and writes the configured
       origin: "https://workout.example",
       token: "local-test-token",
       archiveDir,
+      localPlanWriter: saveTrainingPlanLocal,
       fetchImpl: async (url) => {
         requests += 1;
         assert.equal(String(url), "https://workout.example/api/agent/v1/plan");
@@ -468,4 +470,15 @@ test("workout MCP reports a readback mismatch instead of claiming verification",
   assert.equal(result.applied, true);
   assert.equal(result.readback.status, "failed");
   assert.equal(result.readback.error.code, "readback_mismatch");
+});
+
+
+test("portable cloud bridge omits local archive writer and rejects its invocation", async () => {
+  const client = new WorkoutApiClient({ origin: "https://workout.example", token: "local-test-token", includeLocalArchive: false, fetchImpl: async () => new Response(JSON.stringify({ ok: true })) });
+  const bridge = new McpBridge({ client });
+  const tools = await bridge.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  assert.equal(tools.result.tools.some((tool) => tool.name === "workout_save_plan_local"), false);
+  const call = await bridge.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "workout_save_plan_local", arguments: {} } });
+  assert.ok(call.error);
+  await assert.rejects(() => client.savePlanLocal(), /** @param {any} error */ (error) => error.code === "local_archive_unavailable");
 });

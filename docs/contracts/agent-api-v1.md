@@ -3,8 +3,8 @@
 ## Purpose
 
 The Personal Agent API is the authenticated, single-Athlete capability for a
-local Codex MCP adapter. It is separate from the unauthenticated Coach Share
-API and uses one revocable Agent Token per Athlete.
+local or cloud MCP adapter. It is separate from the unauthenticated Coach Share
+API and supports independently revocable named Agent Tokens for one Athlete.
 
 The API returns structured data only. It does not accept an Athlete selector,
 does not expose a generic HTTP proxy, and does not return coaching analysis.
@@ -26,15 +26,56 @@ The Token is created, rotated, inspected, and revoked through the
 authenticated App boundary:
 
 ```text
-POST   /api/private/agent-access
+POST   /api/private/agent-access       {"name":"Dot","scope":"read_write"}
 GET    /api/private/agent-access
-DELETE /api/private/agent-access
+DELETE /api/private/agent-access?id=<token-id>
 ```
 
-`POST` returns the complete Token only in that response. State and status
-responses retain only a secret-backed lookup digest and lifecycle metadata.
-Rotation invalidates the previous value immediately; revocation invalidates
-the active value without creating a replacement.
+`POST` returns the complete Token only in that response. A named Token has an
+opaque management ID, a label (1–60 characters), a scope (`read` or `read_write`),
+and creation time. At most 16 named Tokens may be active; labels are unique
+among active named Tokens, ignoring case. Revoke one using its ID (not the
+bearer); other Tokens are unchanged. Rotate a named Token by creating its
+replacement with a different name and revoking the old one after the new client
+is verified. State retains secret-backed lookup digests; status returns only
+metadata. The existing D1 lookup supports multiple digests per Athlete and is
+updated atomically with authoritative state. No data migration is needed.
+
+A `read` Token may call read resources and non-mutating validation endpoints;
+it cannot apply a Plan update, batch, Planned Day move, or publish aerobic
+projections. Those requests return `403 agent_scope_forbidden` before mutation.
+A `read_write` Token allows existing write operations, without relaxing their
+confirmation, digest, validation, idempotency, or freshness requirements.
+Every mutation rechecks scope in its transaction and concurrent state changes
+fail closed.
+
+Compatibility: `POST` with an empty object still creates/rotates the older
+unnamed `read_write` Token; `DELETE` without `id` revokes that legacy Token
+only. Existing installations keep their bearer value and scope. These routes
+are not used for new named Tokens.
+
+## Remote MCP transport
+
+The same Worker has a stateless `POST /mcp` Streamable HTTP endpoint for
+remote Agent clients. Send an independently created Agent Token as an
+`Authorization: Bearer` header; do not use a token-bearing URL, browser session,
+or an OAuth registration flow. All discovery, listing and tool calls are
+bearer-authenticated; `401` indicates missing or revoked access and the
+read-only scope gets `403` for attempts to apply changes. The tool catalog is
+filtered by scope: validation tools are non-mutating, the local archive tool
+is not available and there is no arbitrary HTTP proxy. The portable MCP client
+invokes the existing typed Agent API handlers in-process; actual write
+validation and transaction behavior are unchanged. Apply tools still require
+explicit confirmation, matching preview digests, and idempotency keys and
+verify persisted state before claiming readback success.
+
+The endpoint supports legacy `initialize` and `tools/list`/`tools/call` as
+well as modern `server/discover` and per-request version and client-capability
+metadata. Responses are private/no-store. There are no persistent sessions,
+subscriptions or server-initiated requests. Cross-origin browser requests
+are rejected. Use HTTPS and a client capable of configuring a private request
+header. The endpoint is part of the existing Worker and requires no new Worker,
+D1 database, migration, or secret type.
 
 ## Agent discovery
 

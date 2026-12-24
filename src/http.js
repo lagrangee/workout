@@ -7,7 +7,7 @@ import { createSession, replaceRecord, endSession, pauseSession, resumeSession, 
 import { progressModel, exerciseDetail } from "./metrics.js";
 import { athleteExport } from "./export.js";
 import { authenticatedCoachUrl, coachManifest, coachReadme, coachResource, createCoachShare, findShareInStore, schemaResource } from "./coach.js";
-import { agentAccessStatus, createAgentAccess, findAgentInStore, revokeAgentAccess } from "./agent.js";
+import { AGENT_WRITE_CAPABILITIES, agentAccessStatus, agentScopeForDigest, createAgentAccess, createNamedAgentToken, findAgentInStore, revokeAgentAccess, revokeNamedAgentToken } from "./agent.js";
 import { agentApplyPlanUpdate, agentApplyPlanUpdateBatch, agentApplyPlannedDayMove, agentManifest, agentQueryError, agentResource, agentSyncAerobicProjection, agentValidatePlanUpdate, agentValidatePlanUpdateBatch, agentValidatePlannedDayMove } from "./agent-api.js";
 import { aerobicDetailModel, aerobicListModel } from "./training-archive.js";
 import { MAX_AEROBIC_SYNC_BODY_BYTES, syncAerobicProjection } from "./training-archive-projection.js";
@@ -16,6 +16,7 @@ import { routeDetailModel, routeHistoryModel, routeListModel } from "./training-
 import { validateSettings } from "./validation.js";
 import { exerciseRegistry, resolveExercise, listExerciseDefinitions } from "./exercise-registry.js";
 import { issueSignedCursor, verifySignedCursor } from "./signed-cursor.js";
+import { McpBridge, WorkoutApiClient, makeError } from "../mcp/bridge.mjs";
 
 const PRIVATE_PREFIX = "/api/private";
 const SESSION_COOKIE = "workout_session";
@@ -71,6 +72,7 @@ async function route(request, env, getStore, ctx, now, loginAttempts) {
     const schema = schemaName ? schemaResource(schemaName, configuredPublicOrigin(env, url)) : null;
     return schema ? maybeHead(new Response(JSON.stringify(schema, null, 2), { status: 200, headers: securityHeaders("application/schema+json") }), request) : jsonError("not_found", "Schema not found", [], 404);
   }
+  if (url.pathname === "/mcp") return remoteMcpRoute(request, env, getStore, url, now);
   if (url.pathname === "/api/agent/v1" || url.pathname.startsWith("/api/agent/v1/")) return agentRoute(request, env, getStore, url, now);
   if (url.pathname.startsWith("/coach/") || url.pathname.startsWith("/api/coach/v1/")) return coachRoute(request, env, getStore, url, now);
   if (url.pathname === "/app" && env.ENVIRONMENT === "production") {
@@ -82,19 +84,28 @@ async function route(request, env, getStore, ctx, now, loginAttempts) {
   return textResponse("Not found", 404);
 }
 
-/** @param {Request} request @param {HttpEnv} env @param {() => Promise<any>} getStore @param {URL} url @param {Date} now */
-async function agentRoute(request, env, getStore, url, now) {
+/** @param {Request} request @param {HttpEnv} env @param {() => Promise<any>} getStore @param {Date} now */
+async function authenticateAgent(request, env, getStore, now) {
   if (env.ENVIRONMENT === "production" && !env.AGENT_TOKEN_SECRET) return jsonError("service_not_configured", "Agent authentication is not configured", [], 503);
   const authorization = request.headers.get("Authorization");
   const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : null;
   const store = await getStore();
-  let state = null;
-  try { state = bearer ? await findAgentInStore(store, bearer, env) : null; }
+  let agent = null;
+  try { agent = bearer ? await findAgentInStore(store, bearer, env) : null; }
   catch (error) { if (error instanceof Error && error.message.startsWith("Missing required secret")) return jsonError("service_not_configured", "Agent authentication is not configured", [], 503); throw error; }
-  if (!state) {
+  if (!agent) {
     emitSecurityEvent(env, "authentication_rejected", now, { surface: "agent_bearer", reason: "invalid_bearer" });
     return agentUnauthorized();
   }
+  return { agent, store, bearer };
+}
+
+/** @param {Request} request @param {HttpEnv} env @param {() => Promise<any>} getStore @param {URL} url @param {Date} now @param {Exclude<Awaited<ReturnType<typeof authenticateAgent>>, Response>} [authenticated] */
+async function agentRoute(request, env, getStore, url, now, authenticated) {
+  const auth = authenticated ?? await authenticateAgent(request, env, getStore, now);
+  if (auth instanceof Response) return auth;
+  const { agent, store } = auth;
+  const { state, scope, digest } = agent;
   const isPlanValidationPath = url.pathname === "/api/agent/v1/plan-updates/validate";
   const isPlanApplyPath = url.pathname === "/api/agent/v1/plan-updates/apply";
   const isPlanBatchValidationPath = url.pathname === "/api/agent/v1/plan-update-batches/validate";
@@ -114,52 +125,121 @@ async function agentRoute(request, env, getStore, url, now) {
   if (["athlete", "athlete_key", "email"].some((key) => url.searchParams.has(key))) return jsonError("invalid_request", "The Agent API does not accept Athlete selectors", [], 400);
   const queryError = agentQueryError(url.pathname, url);
   if (queryError) return jsonError(queryError.code, queryError.message, [], 400);
-  const resource = url.pathname === "/api/agent/v1" ? { ...agentManifest(state, now), capabilities: ["read", "plan:write", "plan-batch:write", "planned-day:move", "aerobic:write"] } : isPlanValidation ? await agentValidatePlanUpdate(state, await request.text(), now) : isPlanApply ? await agentApplyRoute(request, env, store, state, now) : isPlanBatchValidation ? await agentValidatePlanUpdateBatch(state, await request.text(), now) : isPlanBatchApply ? await agentBatchApplyRoute(request, env, store, state, now) : isPlannedDayMoveValidation ? await agentValidatePlannedDayMove(state, await request.text(), now) : isPlannedDayMoveApply ? await agentPlannedDayMoveApplyRoute(request, env, store, state, now) : isAerobicSync ? await agentAerobicSyncRoute(request, env, store, state, now) : await agentResource(state, url.pathname, url, now, configuredPublicOrigin(env, url), env.AGENT_TOKEN_SECRET);
+  if (scope === "read" && (isPlanApply || isPlanBatchApply || isPlannedDayMoveApply || isAerobicSync)) return agentWriteForbidden();
+  const resource = url.pathname === "/api/agent/v1" ? { ...agentManifest(state, now), capabilities: scope === "read_write" ? ["read", ...AGENT_WRITE_CAPABILITIES] : ["read"] } : isPlanValidation ? await agentValidatePlanUpdate(state, await request.text(), now) : isPlanApply ? await agentApplyRoute(request, env, store, state, now, digest) : isPlanBatchValidation ? await agentValidatePlanUpdateBatch(state, await request.text(), now) : isPlanBatchApply ? await agentBatchApplyRoute(request, env, store, state, now, digest) : isPlannedDayMoveValidation ? await agentValidatePlannedDayMove(state, await request.text(), now) : isPlannedDayMoveApply ? await agentPlannedDayMoveApplyRoute(request, env, store, state, now, digest) : isAerobicSync ? await agentAerobicSyncRoute(request, env, store, state, now, digest) : await agentResource(state, url.pathname, url, now, configuredPublicOrigin(env, url), env.AGENT_TOKEN_SECRET);
   if (resource instanceof Response) return resource;
   if (resource?.error) return jsonError(resource.error.code, resource.error.message, resource.error.details ?? [], errorStatus(resource.error.code));
   return maybeHead(jsonResponse(resource), request);
 }
 
+const MCP_MODERN_VERSION = "2026-07-28";
+const MCP_LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
+const MCP_VERSIONS = [MCP_MODERN_VERSION, ...MCP_LEGACY_VERSIONS];
+const MCP_SERVER_INFO = { name: "workout-agent-mcp", version: "0.1.0" };
+const MCP_MAX_REQUEST_BYTES = 256 * 1024;
+
+/** @param {Request} request @param {HttpEnv} env @param {() => Promise<any>} getStore @param {URL} url @param {Date} now */
+async function remoteMcpRoute(request, env, getStore, url, now) {
+  // This is a server-to-server bearer-only endpoint, never a browser session.
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return jsonError("forbidden", "Origin not permitted", [], 403);
+  const auth = await authenticateAgent(request, env, getStore, now);
+  if (auth instanceof Response) {
+    if (auth.status === 401) auth.headers.set("WWW-Authenticate", "Bearer");
+    return auth;
+  }
+  if (request.method !== "POST") return agentMethodNotAllowed("POST");
+  if (url.search) return jsonError("invalid_request", "The MCP endpoint does not accept URL parameters", [], 400);
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).byteLength > MCP_MAX_REQUEST_BYTES) return jsonError("payload_too_large", "MCP request is too large", [], 413);
+  let message;
+  try { message = JSON.parse(rawBody); } catch { return jsonResponse(makeError(null, -32700, "Parse error"), 400); }
+  if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") return jsonResponse(makeError(null, -32600, "Invalid Request"), 400);
+  const metadata = message.params?._meta;
+  const requested = metadata?.["io.modelcontextprotocol/protocolVersion"] ?? request.headers.get("MCP-Protocol-Version");
+  if (requested && !MCP_VERSIONS.includes(requested)) return jsonResponse({ ...makeError(message.id ?? null, -32022, "Unsupported protocol version"), error: { code: -32022, message: "Unsupported protocol version", data: { supported: MCP_VERSIONS, requested } } }, 400);
+  const modern = requested === MCP_MODERN_VERSION || message.method === "server/discover";
+  if (requested === MCP_MODERN_VERSION) {
+    if (request.headers.get("MCP-Protocol-Version") !== requested || metadata?.["io.modelcontextprotocol/protocolVersion"] !== requested || request.headers.get("Mcp-Method") !== message.method
+      || (message.method === "tools/call" && request.headers.get("Mcp-Name") !== message.params?.name)) return jsonResponse(makeError(message.id ?? null, -32020, "MCP header mismatch"), 400);
+    if (!isRecord(metadata?.["io.modelcontextprotocol/clientCapabilities"])) return jsonResponse(makeError(message.id ?? null, -32602, "Client capabilities required"), 400);
+  }
+  if (message.method === "server/discover") return jsonResponse({ jsonrpc: "2.0", id: message.id, result: {
+    resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": MCP_SERVER_INFO }, ttlMs: 0, cacheScope: "private", supportedVersions: MCP_VERSIONS, capabilities: { tools: {} },
+  } });
+  if (message.method === "initialize") {
+    const legacy = message.params?.protocolVersion;
+    return jsonResponse({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: MCP_LEGACY_VERSIONS.includes(legacy) ? legacy : MCP_LEGACY_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO } });
+  }
+  // The portable client builds only typed /api/agent/v1 operations. Dispatch
+  // those requests in-process, never fetch the network or proxy arbitrary URLs.
+  let first = true;
+  const client = new WorkoutApiClient({ origin: "https://workout.internal", token: auth.bearer ?? "", includeLocalArchive: false, fetchImpl: async (input, init) => {
+    const internal = new Request(input, init);
+    const target = new URL(internal.url);
+    if (target.origin !== "https://workout.internal" || !target.pathname.startsWith("/api/agent/v1/")) return jsonError("forbidden", "Invalid internal Agent operation", [], 403);
+    const authenticated = first ? auth : undefined;
+    first = false;
+    return agentRoute(internal, env, getStore, target, now, authenticated);
+  } });
+  const allTools = client.listTools();
+  const allowed = auth.agent.scope === "read" ? allTools.filter((tool) => tool.annotations.readOnlyHint) : allTools;
+  if (auth.agent.scope === "read" && message.method === "tools/call" && allTools.some((tool) => tool.name === message.params?.name && !tool.annotations.readOnlyHint)) return agentWriteForbidden();
+  const bridge = new McpBridge({ client: { listTools: () => allowed, callTool: (name, args) => client.callTool(name, args) }, serverInfo: MCP_SERVER_INFO });
+  const response = await bridge.handleMessage(message);
+  if (response === null) return new Response(null, { status: 202, headers: securityHeaders("application/json; charset=utf-8") });
+  if (modern && "result" in response && isRecord(response.result)) {
+    // The current stateless protocol marks completed responses and keeps
+    // discovery/tool listings private to the authenticated connection.
+    Object.assign(response.result, { resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": MCP_SERVER_INFO } });
+    if (message.method === "tools/list") Object.assign(response.result, { ttlMs: 0, cacheScope: "private" });
+  }
+  return jsonResponse(response, "error" in response ? (response.error.code === -32601 ? 404 : 400) : 200);
+}
+
+function agentWriteForbidden() { return jsonError("agent_scope_forbidden", "This Agent Token is read-only", [], 403); }
 function agentUnauthorized() { return jsonError("agent_unauthorized", "A valid Agent Token is required", [], 401); }
 function agentMethodNotAllowed(allow = "GET, HEAD") { const response = jsonError("method_not_allowed", "Method not allowed", [], 405); response.headers.set("Allow", allow); return response; }
 
-/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now */
-async function agentApplyRoute(request, env, store, authenticatedState, now) {
+/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now @param {string} digest */
+async function agentApplyRoute(request, env, store, authenticatedState, now, digest) {
   const rawBody = await request.text();
-  return agentMutationRoute({ request, env, store, authenticatedState, now, path: "/api/agent/v1/plan-updates/apply", rawBody, status: 201, apply: (state) => agentApplyPlanUpdate(state, rawBody, now) });
+  return agentMutationRoute({ request, env, store, authenticatedState, now, digest, path: "/api/agent/v1/plan-updates/apply", rawBody, status: 201, apply: (state) => agentApplyPlanUpdate(state, rawBody, now) });
 }
 
-/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now */
-async function agentBatchApplyRoute(request, env, store, authenticatedState, now) {
+/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now @param {string} digest */
+async function agentBatchApplyRoute(request, env, store, authenticatedState, now, digest) {
   const rawBody = await request.text();
-  return agentMutationRoute({ request, env, store, authenticatedState, now, path: "/api/agent/v1/plan-update-batches/apply", rawBody, status: 201, apply: (state) => agentApplyPlanUpdateBatch(state, rawBody, now) });
+  return agentMutationRoute({ request, env, store, authenticatedState, now, digest, path: "/api/agent/v1/plan-update-batches/apply", rawBody, status: 201, apply: (state) => agentApplyPlanUpdateBatch(state, rawBody, now) });
 }
 
-/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now */
-async function agentPlannedDayMoveApplyRoute(request, env, store, authenticatedState, now) {
+/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now @param {string} digest */
+async function agentPlannedDayMoveApplyRoute(request, env, store, authenticatedState, now, digest) {
   const rawBody = await request.text();
-  return agentMutationRoute({ request, env, store, authenticatedState, now, path: "/api/agent/v1/planned-day-moves/apply", rawBody, status: 201, apply: (state) => agentApplyPlannedDayMove(state, rawBody, now) });
+  return agentMutationRoute({ request, env, store, authenticatedState, now, digest, path: "/api/agent/v1/planned-day-moves/apply", rawBody, status: 201, apply: (state) => agentApplyPlannedDayMove(state, rawBody, now) });
 }
 
-/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now */
-async function agentAerobicSyncRoute(request, env, store, authenticatedState, now) {
+/** @param {Request} request @param {any} env @param {any} store @param {any} authenticatedState @param {Date} now @param {string} digest */
+async function agentAerobicSyncRoute(request, env, store, authenticatedState, now, digest) {
   const rawBody = await request.text();
   if (new TextEncoder().encode(rawBody).byteLength > MAX_AEROBIC_SYNC_BODY_BYTES) {
     emitSecurityEvent(env, "archive_validation_rejected", now, { surface: "agent", reason: "payload_too_large" });
     return jsonError("payload_too_large", "The aerobic projection body is too large", [], 413);
   }
-  return agentMutationRoute({ request, env, store, authenticatedState, now, path: "/api/agent/v1/aerobic/sync", rawBody, status: 200, apply: (state) => agentSyncAerobicProjection(state, rawBody, now) });
+  return agentMutationRoute({ request, env, store, authenticatedState, now, digest, path: "/api/agent/v1/aerobic/sync", rawBody, status: 200, apply: (state) => agentSyncAerobicProjection(state, rawBody, now) });
 }
 
-/** @param {{ request: Request, env: any, store: any, authenticatedState: any, now: Date, path: string, rawBody: string, status: number, apply: (state: any) => any|Promise<any> }} options */
-async function agentMutationRoute({ request, env, store, authenticatedState, now, path, rawBody, status, apply }) {
+/** @param {{ request: Request, env: any, store: any, authenticatedState: any, now: Date, digest: string, path: string, rawBody: string, status: number, apply: (state: any) => any|Promise<any> }} options */
+async function agentMutationRoute({ request, env, store, authenticatedState, now, digest, path, rawBody, status, apply }) {
   const key = request.headers.get("Idempotency-Key") ?? "";
   if (!key || key.length > 200 || key.trim().length === 0) return jsonError("idempotency_key_required", "Idempotency-Key is required", [], 400);
   const bodyDigest = await sha256Hex(rawBody);
   /** @param {any} transactionStore */
   const execute = async (transactionStore) => {
-    const state = transactionStore === store ? authenticatedState : await transactionStore.getByEmail(authenticatedState.email);
-    if (!state) return jsonError("forbidden", "Identity is not configured", [], 403);
+    const state = await transactionStore.getByEmail(authenticatedState.email);
+    const scope = state && agentScopeForDigest(state, digest);
+    if (!scope) return agentUnauthorized();
+    if (scope !== "read_write") return agentWriteForbidden();
     state.idempotency_records ??= [];
     const existing = findIdempotencyRecord(state, key, request.method, path, now);
     if (existing) {
@@ -182,7 +262,17 @@ async function agentMutationRoute({ request, env, store, authenticatedState, now
     return response;
   };
   try {
-    return store.transaction ? await store.transaction(execute, { now, initialState: authenticatedState }) : await execute(store);
+    // A D1 transaction can reuse the hydrated state after a fresh indexed
+    // authorization check. Its existing revision CAS rejects any concurrent
+    // revocation or state change before committing, and avoids a second full
+    // history hydration inside the same Worker invocation.
+    if (store.transaction && typeof store.getAgentScope === "function") {
+      const scope = await store.getAgentScope(digest);
+      if (!scope) return agentUnauthorized();
+      if (scope !== "read_write") return agentWriteForbidden();
+      return await store.transaction(execute, { now, initialState: authenticatedState });
+    }
+    return store.transaction ? await store.transaction(execute, { now }) : await execute(store);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "D1_CONCURRENCY_CONFLICT") {
       emitSecurityEvent(env, "mutation_conflict", now, { surface: "agent", reason: "state_concurrency" });
@@ -414,7 +504,14 @@ async function privateMutation(request, env, store, originalState, path, url, no
     if (request.method === "POST" && path === "/api/private/coach-share") return shareCommand(state, env, now, false);
     if (request.method === "POST" && path === "/api/private/coach-share/regenerate") return shareCommand(state, env, now, true);
     if (request.method === "POST" && path === "/api/private/agent-access") return agentAccessCommand(state, env, rawBody, now);
-    if (request.method === "DELETE" && path === "/api/private/agent-access") { const result = revokeAgentAccess(state, now); return { body: { active: result.active, revoked: result.revoked }, status: 200, persist: result.persist }; }
+    if (request.method === "DELETE" && path === "/api/private/agent-access") {
+      const id = url.searchParams.get("id");
+      if (id !== null) {
+        const revoked = revokeNamedAgentToken(state, id);
+        return { body: { revoked }, status: revoked ? 200 : 404, persist: revoked };
+      }
+      const result = revokeAgentAccess(state, now); return { body: { active: result.active, revoked: result.revoked }, status: 200, persist: result.persist };
+    }
     if (request.method === "DELETE" && path === "/api/private/coach-share") { if (state.coach_share) { state.coach_share.revoked_at = now.toISOString(); state.training_version += 1; } return { body: { active: false, revoked: true }, status: 200, persist: true }; }
     return { body: { error: { code: "not_found", message: "Resource not found", details: [] } }, status: 404, persist: false };
     };
@@ -477,8 +574,13 @@ async function rememberIdempotencyResponse(state, key, method, path, bodyDigest,
 /** @param {any} state @param {HttpEnv} env @param {string} rawBody @param {Date} now */
 async function agentAccessCommand(state, env, rawBody, now) {
   const body = parseJsonBody(rawBody); if (body.error) return body;
-  if (!isRecord(body.value) || Object.keys(body.value).length !== 0) return { body: errorBody("invalid_request", "Agent access accepts an empty object", []), status: 400, persist: false };
-  return { body: await createAgentAccess(state, env, now), status: 201, persist: true };
+  if (!isRecord(body.value)) return { body: errorBody("invalid_request", "Agent access accepts an object", []), status: 400, persist: false };
+  if (Object.keys(body.value).length === 0) return { body: await createAgentAccess(state, env, now), status: 201, persist: true };
+  const { name, scope } = body.value;
+  if (Object.keys(body.value).length !== 2 || typeof name !== "string" || name.trim().length === 0 || name.trim().length > 60 || (scope !== "read" && scope !== "read_write")) return { body: errorBody("invalid_request", "Provide a name (1–60 characters) and scope (read or read_write)", []), status: 400, persist: false };
+  if ((state.agent_tokens ?? []).length >= 16) return { body: errorBody("agent_token_limit", "Revoke an unused Agent Token before creating another", []), status: 409, persist: false };
+  if ((state.agent_tokens ?? []).some((/** @type {any} */ entry) => entry.name.toLocaleLowerCase() === name.trim().toLocaleLowerCase())) return { body: errorBody("agent_token_name_conflict", "An Agent Token already uses this name", []), status: 409, persist: false };
+  return { body: await createNamedAgentToken(state, env, now, name.trim(), scope), status: 201, persist: true };
 }
 
 /** @param {any} state @param {string} rawBody @param {Date} now */

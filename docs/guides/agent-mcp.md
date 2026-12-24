@@ -8,7 +8,10 @@ or command-line arguments.
 
 The Worker must already be deployed with migration
 `0005_agent_token_lookup.sql`, `AGENT_TOKEN_SECRET`, and an Agent Token created
-through the authenticated Workout application.
+through the authenticated Workout application. In Settings → Agent access,
+create a separate named Token for each agent and select read-only or read/write.
+Keep the legacy Token for existing clients until they are deliberately switched.
+Grant read/write only when the agent needs to modify plans or publish projections.
 
 ```bash
 mkdir -p "$HOME/.config/workout-agent"
@@ -55,7 +58,30 @@ Start with read-only overview, plan, schedule, Session, progress, and exercise
 history calls, followed by a non-mutating Plan Update preview. Applying a real
 Plan requires a complete preview and a separate Athlete confirmation.
 
-Rotate the token in the authenticated application, update only the owner-readable
-local file, and start a new client process. A revoked token returns
+Create a replacement named Token, update only the owner-readable local file,
+start a new client process and verify it before revoking the old Token. A legacy
+Token can still be rotated independently. A revoked token returns
 `agent_unauthorized`; transport and authorization errors must never echo the
 token. Keep real smoke-test results outside the repository.
+
+
+## Remote MCP
+
+Configure a third-party remote MCP client with the existing Workout origin
+plus `/mcp`, transport Streamable HTTP, and a private `Authorization: Bearer`
+header containing that client's named Agent Token. No secret is accepted in
+URLs. Use the client's supported credential manager and never paste real
+Tokens into conversations. Verify `tools/list` and a bounded read first.
+For a write, use the existing preview/confirmation/readback flow. Token
+revocation takes effect independently; the original local client continues
+working unless its own Token is revoked.
+
+## Cloud adapter
+
+The transport-independent `mcp/bridge.mjs` exports `WorkoutApiClient` and
+`McpBridge` without Node filesystem dependencies. A hosted adapter can create
+`new WorkoutApiClient({ origin, token, includeLocalArchive: false })` to
+expose the same typed read and plan update operations without the local archive
+writer. Keep the Token in server-side secret storage and preserve upstream scope
+checks. The Node CLI injects the local plan writer as before. Do not expose the
+server's credential in client code, logs, generated responses, or tool results.

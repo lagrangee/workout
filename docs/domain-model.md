@@ -42,7 +42,7 @@ One permanent, read-only bearer capability owned by an Athlete, consisting of a 
 _Avoid_: Coach dashboard, coach login, expiring invitation
 
 **Agent Token**:
-One personal, revocable bearer capability owned by an Athlete and sent in the `Authorization` header to the versioned Agent API. It resolves exactly one Athlete and is separate from Coach Share; it is never placed in a URL or returned by status reads.
+A named, independently revocable bearer capability owned by an Athlete and sent in the `Authorization` header to the versioned Agent API. Each resolves exactly one Athlete and has `read` or `read_write` scope; it is separate from Coach Share. The bearer value is never placed in a URL or returned by status reads. The pre-existing unnamed Token remains a legacy `read_write` capability until separately revoked or rotated.
 _Avoid_: Coach Share, session token, Athlete selector
 
 **Current Plan**:

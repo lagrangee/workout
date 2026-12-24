@@ -25,8 +25,8 @@ Start from `wrangler.production.toml.example`, copy it to the ignored
   account. Do not reuse another limiter's namespace unless shared counters are
   intentional. Keep its contract at 120 requests per 60 seconds.
 
-The exact Worker-first route list is `/`, `/api/*`, `/coach/*`, `/healthz`, and
-`/app`. This keeps the authenticated shell, dynamic APIs, Coach capability, and
+The exact Worker-first route list is `/`, `/api/*`, `/coach/*`, `/healthz`, `/app`, and
+`/mcp`. This keeps the authenticated shell, dynamic APIs, Coach capability, and
 health response behind the Worker while Vite hashed modules remain
 asset-first. `public/_headers` supplies the security headers for other static
 SPA fallbacks without changing Cloudflare's asset cache policy.

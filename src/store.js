@@ -1,6 +1,7 @@
 // @ts-check
 
 import { addDays, deepClone, isValidUtcInstant, localDate, normalizeEmail, opaqueKey } from "./util.js";
+import { agentScopeForDigest } from "./agent.js";
 import { assembleCanonicalPlan, assembleCanonicalSession, assembleCanonicalState } from "./canonical-assembler.js";
 
 /** @typedef {Record<string, any>} StoreState */
@@ -28,6 +29,7 @@ export function emptyAthlete({ email, displayName, timezone }) {
     updated_at: new Date().toISOString(),
     coach_share: null,
     agent_access: null,
+    agent_tokens: [],
     idempotency_records: [],
   };
 }
@@ -79,7 +81,7 @@ export class MemoryStore {
 
 /** @param {Iterable<StoreState>} states @param {string} tokenDigest */
 function findAgentState(states, tokenDigest) {
-  return Array.from(states).find((state) => state.agent_access && !state.agent_access.revoked_at && state.agent_access.token_digest === tokenDigest) ?? null;
+  return Array.from(states).find((state) => agentScopeForDigest(/** @type {any} */ (state), tokenDigest)) ?? null;
 }
 
 export class D1Store {
@@ -291,7 +293,14 @@ export class D1Store {
   async findByAgentDigest(tokenDigest) {
     const result = await this.db.prepare("SELECT a.email FROM agent_token_lookup AS t JOIN athlete_state AS a ON a.athlete_key = t.athlete_key WHERE t.token_digest = ?1 AND t.revoked_at IS NULL").bind(tokenDigest).first();
     const state = result ? await this.getByEmail(result.email) : null;
-    return state?.agent_access && !state.agent_access.revoked_at && state.agent_access.token_digest === tokenDigest ? state : null;
+    return state && agentScopeForDigest(state, tokenDigest) ? state : null;
+  }
+
+  /** Recheck the authoritative token metadata without rehydrating Plan and Session history.
+   * @param {string} tokenDigest */
+  async getAgentScope(tokenDigest) {
+    const result = await this.db.prepare("SELECT a.state_json FROM agent_token_lookup AS t JOIN athlete_state AS a ON a.athlete_key = t.athlete_key WHERE t.token_digest = ?1 AND t.revoked_at IS NULL").bind(tokenDigest).first();
+    return result ? agentScopeForDigest(JSON.parse(result.state_json), tokenDigest) : null;
   }
 
   /** @param {string} athleteKey */
@@ -446,6 +455,9 @@ function appendCapabilityLookupStatements(db, statements, state, mutationOwner, 
   if (state.agent_access) statements.push(db.prepare(`INSERT INTO agent_token_lookup (token_digest, athlete_key, revoked_at, updated_at)
     SELECT ?1, ?2, ?3, ?4
     WHERE EXISTS (SELECT 1 FROM athlete_state WHERE athlete_key = ?2 AND mutation_owner = ?5)`).bind(state.agent_access.token_digest, state.athlete_key, state.agent_access.revoked_at, now, mutationOwner));
+  if (state.agent_tokens?.length) statements.push(db.prepare(`INSERT INTO agent_token_lookup (token_digest, athlete_key, revoked_at, updated_at)
+    SELECT value, ?2, NULL, ?3 FROM json_each(?1)
+    WHERE EXISTS (SELECT 1 FROM athlete_state WHERE athlete_key = ?2 AND mutation_owner = ?4)`).bind(JSON.stringify(state.agent_tokens.map((/** @type {any} */ token) => token.token_digest)), state.athlete_key, now, mutationOwner));
 }
 
 /** @param {any} db @param {any[]} statements @param {StoreState} state @param {string} mutationOwner */
