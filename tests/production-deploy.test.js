@@ -999,6 +999,6 @@ test("production workflow deploys only main after the full gate and keeps secret
   assert.equal(packageJson.scripts["preflight:production"], "node scripts/preflight-production-deploy.mjs");
   assert.equal(packageJson.scripts["deploy:production"], "node scripts/deploy-production.mjs");
   assert.doesNotMatch(packageJson.scripts["deploy:production"], /build|migrations/);
-  assert.equal(packageLock.packages["node_modules/wrangler"].version, "4.127.1");
+  assert.equal(packageLock.packages["node_modules/wrangler"].version, "4.172.0");
   assert.match(gitignore, /^\.wrangler\/$/m);
 });

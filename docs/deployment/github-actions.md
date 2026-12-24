@@ -77,7 +77,7 @@ The runner performs these operations in order:
    Wrangler/API output is never forwarded to logs. These commands are
    read-only; the shared deployment credential itself still has write authority.
 8. In a separate deploy step, read remote `main` again immediately before the
-   mutation, then invoke a Node `execFile` wrapper around Wrangler 4.127.1 with
+   mutation, then invoke a Node `execFile` wrapper around Wrangler 4.172.0 with
    `--strict`. Supported conflicts from Dashboard or Script API configuration
    block the upload instead of being silently overwritten. This is not a
    complete remote metadata comparison: the generated TOML is the deployment

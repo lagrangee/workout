@@ -102,7 +102,7 @@ assert.equal(packageJson.scripts["cleanup:production-config"], "node scripts/pre
 assert.equal(packageJson.scripts["preflight:production"], "node scripts/preflight-production-deploy.mjs");
 assert.equal(packageJson.scripts["deploy:production"], "node scripts/deploy-production.mjs");
 assert.doesNotMatch(packageJson.scripts["deploy:production"], /build|migrations/);
-assert.equal(packageLock.packages["node_modules/wrangler"].version, "4.127.1");
+assert.equal(packageLock.packages["node_modules/wrangler"].version, "4.172.0");
 assert.match(packageJson.scripts["public:gate:online"], /public:gate.*audit:runtime.*audit:development/);
 for (const command of ["typecheck", "build", "test:behavior", "test:integration", "test:contracts", "test:browser", "test:ui", "test:coverage", "source:acceptance"]) {
   assert.match(packageJson.scripts["public:gate"], new RegExp(command.replace(":", "\\:")));
